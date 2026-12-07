@@ -1,0 +1,305 @@
+"""Invariant tests. Run: python3 -m unittest discover -s tests"""
+import json
+import os
+import random
+import shutil
+import sys
+import tempfile
+import unittest
+from datetime import timedelta
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+from xagent import alerts, diagnosis, escalation, feeds, ingest, mockdata, pipeline, store, timeline  # noqa: E402
+from xagent import milestones as M  # noqa: E402
+from xagent.agent import grounding  # noqa: E402
+from xagent.agent.chat import ChatSession  # noqa: E402
+from xagent.clock import local_to_utc, parse_iso  # noqa: E402
+
+
+def fresh_db():
+    handle, path = tempfile.mkstemp(suffix=".db")
+    os.close(handle)
+    os.remove(path)
+    return store.connect(path)
+
+
+def stream():
+    with open(os.path.join(mockdata.MOCK_DIR, "webhook_stream.jsonl")) as handle:
+        return [json.loads(line) for line in handle]
+
+
+def ingest_all(conn, deliveries):
+    manifest = ingest.load_manifest()
+    indexes = ingest.build_indexes(manifest)
+    counts = {"new": 0, "duplicate": 0, "corrected": 0, "quarantined": 0}
+    for booking in manifest:
+        store.upsert_event(conn, feeds.pickup_event(booking), "2026-12-06T00:00:00+00:00")
+    for delivery in deliveries:
+        ingest.ingest_record(conn, delivery["source"], "webhook", delivery["received_at"], delivery["payload"], indexes, counts)
+    conn.commit()
+    return counts
+
+
+def timelines(conn):
+    rules = diagnosis.load_rules()
+    return {b["shipment_id"]: timeline.build_timeline(b["shipment_id"], store.events_for(conn, b["shipment_id"]), rules)
+            for b in ingest.load_manifest()}
+
+
+class IngestionTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        mockdata.generate()
+
+    def test_replay_order_does_not_change_timelines(self):
+        # Corrections are ordered by received_at in reality; keep the correction last in both runs.
+        deliveries = stream()
+        correction = [d for d in deliveries if "CORRECTION" in json.dumps(d["payload"])]
+        others = [d for d in deliveries if d not in correction]
+        shuffled = list(others)
+        random.Random(3).shuffle(shuffled)
+        first, second = fresh_db(), fresh_db()
+        ingest_all(first, others + correction)
+        ingest_all(second, shuffled + correction)
+        positions = lambda tls: {sid: (t["position"] or {}).get("ref") for sid, t in tls.items()}
+        self.assertEqual(positions(timelines(first)), positions(timelines(second)))
+
+    def test_ingesting_twice_is_idempotent(self):
+        conn = fresh_db()
+        ingest_all(conn, stream())
+        before = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+        counts = ingest_all(conn, stream())
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM events").fetchone()[0], before)
+        self.assertEqual(counts["new"], 0)
+
+    def test_broker_correction_bumps_revision_and_wins(self):
+        conn = fresh_db()
+        ingest_all(conn, stream())
+        row = conn.execute("SELECT revision FROM events WHERE shipment_id='XND240017' AND milestone='EXPORT_FILED'").fetchone()
+        self.assertEqual(row["revision"], 2)
+
+    def test_malformed_record_is_quarantined_not_fatal(self):
+        conn = fresh_db()
+        counts = ingest_all(conn, stream())
+        self.assertEqual(counts["quarantined"], 1)
+        self.assertIn("without timestamp", store.quarantined(conn)[0]["error"])
+
+    def test_offloaded_bag_does_not_inherit_flight_departure(self):
+        conn = fresh_db()
+        ingest_all(conn, stream())
+        milestones = {e["milestone"] for e in store.events_for(conn, "XND240021")}
+        self.assertIn(M.FLIGHT_OFFLOADED, milestones)
+        self.assertNotIn(M.DEPARTED_TRANSIT, milestones)
+        self.assertNotIn(M.ARRIVED_DESTINATION, milestones)
+        sibling = {e["milestone"] for e in store.events_for(conn, "XND240007")}
+        self.assertIn(M.ARRIVED_DESTINATION, sibling)
+
+
+class TimeAndRulesTest(unittest.TestCase):
+    def test_dst_is_handled_by_zone_not_fixed_offset(self):
+        summer = local_to_utc("2026-07-01 10:00", "%Y-%m-%d %H:%M", "America/New_York")
+        winter = local_to_utc("2026-12-01 10:00", "%Y-%m-%d %H:%M", "America/New_York")
+        self.assertEqual(summer.hour, 14)
+        self.assertEqual(winter.hour, 15)
+
+    def test_import_hold_after_release_reopens(self):
+        def ev(milestone, time, ref):
+            return {"event_ref": ref, "milestone": milestone, "event_time": time, "location": "JFK",
+                    "source": "broker", "provenance": "broker", "detail": {}}
+        events = [ev(M.ARRIVED_DESTINATION, "2026-12-01T00:00:00+00:00", "a"),
+                  ev(M.IMPORT_CLEARED, "2026-12-02T00:00:00+00:00", "b"),
+                  ev(M.IMPORT_HOLD, "2026-12-03T00:00:00+00:00", "c")]
+        events[0]["source"] = "airline"
+        built = timeline.build_timeline("X", events, diagnosis.load_rules())
+        self.assertEqual(built["position"]["milestone"], M.IMPORT_HOLD)
+
+
+def ev(milestone, time, ref, source, detail=None):
+    return {"event_ref": ref, "milestone": milestone, "event_time": time, "location": "", "source": source,
+            "provenance": source, "detail": detail or {}}
+
+
+class ReviewRegressionTest(unittest.TestCase):
+    """Defects found by the Codex adversarial review; each test reproduces one."""
+
+    def test_stale_retry_does_not_undo_correction(self):
+        conn = fresh_db()
+        base = {"source": "carrier", "source_event_id": "S1", "shipment_id": "X", "location": "", "detail": {},
+                "provenance": "carrier", "event_time": "2026-12-01T00:00:00+00:00"}
+        self.assertEqual(store.upsert_event(conn, dict(base, milestone=M.IN_TRANSIT), "t1"), "new")
+        self.assertEqual(store.upsert_event(conn, dict(base, milestone=M.DELIVERED), "t2"), "corrected")
+        self.assertEqual(store.upsert_event(conn, dict(base, milestone=M.IN_TRANSIT), "t3"), "duplicate")
+        self.assertEqual(store.events_for(conn, "X")[0]["milestone"], M.DELIVERED)
+
+    def test_hold_after_custody_is_a_conflict(self):
+        events = [ev(M.IMPORT_CLEARED, "2026-12-01T00:00:00+00:00", "a", "broker"),
+                  ev(M.HANDED_TO_CARRIER, "2026-12-02T00:00:00+00:00", "b", "carrier"),
+                  ev(M.IMPORT_HOLD, "2026-12-03T00:00:00+00:00", "c", "broker")]
+        built = timeline.build_timeline("X", events, diagnosis.load_rules())
+        self.assertIn("CUSTODY_WHILE_CUSTOMS_HOLD", [c["code"] for c in built["conflicts"]])
+
+    def test_offload_clears_once_bag_arrives(self):
+        events = [ev(M.ARRIVED_TRANSIT, "2026-12-01T00:00:00+00:00", "a", "airline"),
+                  ev(M.FLIGHT_OFFLOADED, "2026-12-01T06:00:00+00:00", "b", "airline"),
+                  ev(M.ARRIVED_DESTINATION, "2026-12-02T06:00:00+00:00", "c", "airline")]
+        built = timeline.build_timeline("X", events, diagnosis.load_rules())
+        self.assertIsNone(built["open_offload"])
+
+    def test_older_public_delivered_contradicting_carrier_is_kept_as_conflict(self):
+        events = [ev(M.DELIVERED, "2026-12-01T00:00:00+00:00", "p", "public_tracker"),
+                  ev(M.IN_TRANSIT, "2026-12-01T10:00:00+00:00", "c", "carrier")]
+        built = timeline.build_timeline("X", events, diagnosis.load_rules())
+        self.assertIn("BACKUP_CONTRADICTS_OWNER", [c["code"] for c in built["conflicts"]])
+
+    def test_connecting_eta_counts_the_second_flight(self):
+        remaining = diagnosis.remaining_stages(M.ARRIVED_TRANSIT, diagnosis.load_rules())
+        self.assertEqual(remaining[:2], [M.DEPARTED_TRANSIT, M.ARRIVED_DESTINATION])
+
+    def test_nonexistent_dst_time_is_rejected(self):
+        with self.assertRaises(ValueError):
+            local_to_utc("2026-03-08 02:30", "%Y-%m-%d %H:%M", "America/New_York")
+
+
+class AgentAndAlertTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        mockdata.generate()
+        cls.conn = fresh_db()
+        ingest.replay_webhook_stream(cls.conn)
+        pipeline.diagnose_all_from_store(cls.conn)
+
+    def test_other_customers_shipment_is_refused(self):
+        session = ChatSession("+13125550103", self.conn, rng=random.Random(1))
+        reply = session.respond("where is XND240001")
+        self.assertEqual(reply["mode"], "refused")
+        self.assertNotIn("bedsheet", reply["reply"].lower())
+
+    def test_grounding_catches_invented_date_and_refund_promise(self):
+        diag = store.load_diagnosis(self.conn, "XND240023")
+        self.assertTrue(grounding.check("It will arrive Mon, Jan 5.", [diag], "America/Los_Angeles"))
+        self.assertTrue(grounding.check("We will refund you in full.", [diag], "America/Los_Angeles"))
+        self.assertTrue(grounding.check("It should arrive tomorrow.", [diag], "America/Los_Angeles"))
+        self.assertFalse(grounding.check("The promised date was Fri, Dec 11.", [diag], "America/Los_Angeles"))
+
+    def test_alert_repeat_is_suppressed_and_cleared_on_recovery(self):
+        conn = fresh_db()
+        rules = diagnosis.load_rules()
+        manifest = ingest.load_manifest()
+        diagnoses = store.load_all_diagnoses(self.conn)
+        preview = alerts.scan(conn, manifest, diagnoses, rules)
+        first = alerts.scan(conn, manifest, diagnoses, rules, dispatch=True)
+        second = alerts.scan(conn, manifest, diagnoses, rules, dispatch=True)
+        self.assertFalse(any(a["suppressed"] for a in preview))
+        self.assertTrue(first and not any(a["suppressed"] for a in first))
+        self.assertTrue(all(a["suppressed"] for a in second))
+
+        top = first[0]
+        healed = [dict(d, flags=[], promise={"status": "on_track", "slack_days": 3}) if d["shipment_id"] == top["shipment_id"] else d
+                  for d in diagnoses]
+        alerts.scan(conn, manifest, healed, rules, dispatch=True)
+        self.assertIsNone(store.last_alert(conn, top["shipment_id"], top["reason"]))
+
+    def test_alerts_rank_late_before_at_risk(self):
+        results = alerts.scan(fresh_db(), ingest.load_manifest(), store.load_all_diagnoses(self.conn), diagnosis.load_rules())
+        slacks = [a["slack_days"] for a in results]
+        self.assertEqual(slacks, sorted(slacks))
+
+
+class VendorEscalationTest(unittest.TestCase):
+    """The loop: confirmed stall -> one email per (shipment, vendor, issue) -> ticket number parsed ->
+    reminder after the ack SLA -> escalation after the resolution SLA -> closed on movement."""
+
+    @classmethod
+    def setUpClass(cls):
+        mockdata.generate()
+        base = fresh_db()
+        ingest.replay_webhook_stream(base)
+        pipeline.diagnose_all_from_store(base)
+        pipeline.run_daily(base, seed=1)
+        cls.base_path = base.execute("PRAGMA database_list").fetchone()["file"]
+        base.close()
+
+    def setUp(self):
+        handle, path = tempfile.mkstemp(suffix=".db")
+        os.close(handle)
+        shutil.copyfile(self.base_path, path)      # each test mutates its own copy
+        self.conn = store.connect(path)
+        self.rules = diagnosis.load_rules()
+        self.bookings = {b["shipment_id"]: b for b in ingest.load_manifest()}
+
+    def tearDown(self):
+        os.environ.pop("XAGENT_NOW", None)
+
+    def case_for(self, shipment_id):
+        return store.latest_case_for_shipment(self.conn, shipment_id)
+
+    def outbound(self, case_id):
+        return [e for e in store.emails(self.conn, case_id) if e["direction"] == "out"]
+
+    def follow_up_at(self, hours_after_open):
+        opened = parse_iso(self.case_for("XND240020")["opened_at"])
+        os.environ["XAGENT_NOW"] = (opened + timedelta(hours=hours_after_open)).isoformat()
+        diagnoses = {d["shipment_id"]: d for d in store.load_all_diagnoses(self.conn)}
+        return escalation.follow_up(self.conn, self.rules, diagnoses, self.bookings)
+
+    def test_repeat_escalation_reuses_the_open_case(self):
+        case = self.case_for("XND240020")
+        diag = store.load_diagnosis(self.conn, "XND240020")
+        again, opened_now = escalation.escalate(self.conn, self.bookings["XND240020"], diag, case["verification"], self.rules)
+        self.assertFalse(opened_now)
+        self.assertEqual(again["case_id"], case["case_id"])
+        self.assertEqual(len(self.outbound(case["case_id"])), 1)
+
+    def test_vendor_ticket_number_is_parsed_from_the_auto_reply(self):
+        ups = self.case_for("XND240018")      # UPS desk auto-acknowledges
+        usps = self.case_for("XND240020")     # USPS desk never does
+        self.assertEqual(ups["status"], "acknowledged")
+        self.assertRegex(ups["vendor_case_ref"], r"^UPS-CASE-\d+$")
+        self.assertEqual(usps["status"], "email_sent")
+        self.assertIsNone(usps["vendor_case_ref"])
+
+    def test_healthy_or_unconfirmed_shipment_is_not_escalated(self):
+        diag = store.load_diagnosis(self.conn, "XND240012")
+        verification = {"conclusion": "no_update_confirmed"}
+        self.assertEqual(escalation.escalate(self.conn, self.bookings["XND240012"], diag, verification, self.rules), (None, False))
+        stalled = store.load_diagnosis(self.conn, "XND240019")
+        self.assertEqual(escalation.escalate(self.conn, self.bookings["XND240019"], stalled, {"conclusion": "update_found"},
+                                             self.rules), (None, False))
+
+    def test_unacknowledged_request_gets_a_reminder_after_the_ack_sla(self):
+        self.assertEqual(self.follow_up_at(12)["reminded"], 0)
+        counts = self.follow_up_at(24)          # "after 24 hours" includes exactly 24h (daily job at the same hour)
+        usps = self.case_for("XND240020")
+        self.assertGreaterEqual(counts["reminded"], 1)
+        self.assertEqual(usps["status"], "reminded")
+        self.assertTrue(self.outbound(usps["case_id"])[-1]["subject"].startswith("REMINDER"))
+        self.assertEqual(self.case_for("XND240018")["status"], "acknowledged")   # acknowledged cases just wait
+
+    def test_no_movement_after_the_resolution_sla_goes_to_the_escalation_contact(self):
+        self.follow_up_at(48)
+        case = self.case_for("XND240018")
+        last = self.outbound(case["case_id"])[-1]
+        self.assertEqual(case["status"], "escalated")
+        self.assertTrue(last["subject"].startswith("ESCALATION"))
+        self.assertEqual(last["to_addr"], escalation.vendor_config(escalation.load_vendors(), "carrier", "UPS")["escalation_email"])
+        self.assertIn(case["vendor_case_ref"], last["body"])
+        self.follow_up_at(73)                                                     # escalated once, not every day
+        self.assertEqual(len([e for e in self.outbound(case["case_id"]) if e["subject"].startswith("ESCALATION")]), 1)
+
+    def test_movement_closes_the_case_and_queues_a_customer_update(self):
+        case = self.case_for("XND240019")
+        scan_time = parse_iso(case["last_event_at_open"]) + timedelta(hours=30)
+        store.upsert_event(self.conn, feeds.event("carrier", "TEST-MOVE-1", "XND240019", M.OUT_FOR_DELIVERY,
+                                                  scan_time, "Brooklyn, NY"), scan_time.isoformat())
+        self.conn.commit()
+        self.follow_up_at(31)
+        closed = store.get_case(self.conn, case["case_id"])
+        self.assertEqual(closed["status"], "resolved")
+        self.assertIn("OUT_FOR_DELIVERY", closed["resolution"])
+        self.assertTrue(store.find_task(self.conn, "XND240019", "consumer", "VENDOR_CASE_RESOLVED:%s" % case["case_id"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

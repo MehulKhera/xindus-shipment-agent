@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Xindus · Where's my shipment?</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+
+<!-- 1. Landing: pick a customer (their WhatsApp number is their identity) -->
+<section id="landing">
+  <div class="landing-inner">
+    <div class="hero-label">
+      <div>
+        <div class="hero-kicker">India → US · cross-border parcels</div>
+        <h1 class="hero-title">Where's my shipment?</h1>
+        <p class="hero-sub">An agent that reads every partner feed, checks live when you ask, says only what the
+          data proves, and chases the airline, broker or carrier for you when a parcel goes quiet.</p>
+      </div>
+      <div class="hero-side">
+        <span class="stamp warn">Grounded · no guesses</span>
+        <div>
+          <div class="barcode"></div>
+          <div class="mono" style="text-align:right;margin-top:4px">XND-TRACK-DESK</div>
+        </div>
+      </div>
+    </div>
+    <h2 class="pick-title">Open a chat as a customer</h2>
+    <div class="customer-grid" id="customer-grid"></div>
+  </div>
+</section>
+
+<!-- 2. Parcel opening -->
+<div id="unbox">
+  <div class="parcel">
+    <div class="box-back"></div>
+    <div class="flap l"></div>
+    <div class="flap r"></div>
+    <div class="sheet">
+      <div class="line ink"></div>
+      <div class="line short"></div>
+      <div class="bubble"></div>
+      <div class="bubble me"></div>
+      <div class="bubble"></div>
+    </div>
+    <div class="lid"></div>
+    <div class="front">
+      <div class="tape"></div>
+      <div class="ship-label">
+        <div class="to">DELIVER TO</div>
+        <div class="nm" id="unbox-name">Customer</div>
+        <div class="barcode"></div>
+      </div>
+      <div class="stamp warn fragile">Handle with facts</div>
+    </div>
+  </div>
+  <div class="unbox-caption" id="unbox-caption">Opening your parcels…</div>
+</div>
+
+<!-- 3. App -->
+<main id="app" class="hidden">
+  <header class="topbar">
+    <div class="brand">
+      <svg class="mark" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M16 3 28 9v14L16 29 4 23V9z" fill="#c9ad83"/>
+        <path d="M16 3 28 9 16 15 4 9z" fill="#e7d6b8"/>
+        <path d="M16 15v14" stroke="#1d2433" stroke-width="1.5"/>
+        <path d="M10 6l12 6v4" stroke="#d9481e" stroke-width="2.5" fill="none"/>
+      </svg>
+      <div>Track Desk <small>xindus agent</small></div>
+    </div>
+    <nav class="tabs">
+      <button data-view="chat" class="on">Customer chat</button>
+      <button data-view="ops">Ops desk</button>
+    </nav>
+    <div class="spacer"></div>
+    <div class="clock" title="Demo clock: the world is frozen so every run is reproducible">demo clock <b id="clock">–</b></div>
+    <button class="btn primary" id="btn-daily" title="Pull every partner, re-diagnose, escalate stalls, follow up vendor tickets, send alerts">Run morning job</button>
+    <button class="btn" id="btn-advance" title="Move the demo clock forward 24h">+1 day</button>
+    <button class="btn" id="btn-reset" title="Fresh world: webhooks replayed, nothing escalated yet">Reset</button>
+  </header>
+
+  <div class="workspace" id="view-chat">
+    <aside class="col parcels-col">
+      <div class="who">
+        <div><div class="nm" id="who-name"></div><div class="ph" id="who-phone"></div></div>
+        <button class="btn ghost" id="btn-switch">Switch</button>
+      </div>
+      <div class="section-title">Your parcels</div>
+      <div id="parcel-list"></div>
+    </aside>
+
+    <section class="chat-col">
+      <div class="chat-head">
+        <div class="avatar">
+          <svg width="22" height="22" viewBox="0 0 32 32"><path d="M16 3 28 9v14L16 29 4 23V9z" fill="#c9ad83"/><path d="M16 3 28 9 16 15 4 9z" fill="#fbf7ef"/><path d="M16 15v14" stroke="#1d2433" stroke-width="1.5"/></svg>
+        </div>
+        <div>
+          <div class="t">Xindus shipment assistant</div>
+          <div class="s">checks airline, customs broker &amp; carrier live</div>
+        </div>
+      </div>
+      <div class="messages" id="messages"></div>
+      <div class="composer">
+        <div class="suggest" id="suggest"></div>
+        <form class="input-row" id="composer">
+          <input id="input" autocomplete="off" placeholder="Ask about a parcel… e.g. “where is my brass lamp?”">
+          <button class="btn primary" type="submit">Send</button>
+        </form>
+      </div>
+    </section>
+
+    <aside class="evidence-col">
+      <div class="ev-tabs">
+        <button data-ev="evidence" class="on">Evidence</button>
+        <button data-ev="vendor">Vendor ticket <span class="badge hidden" id="vendor-badge">1</span></button>
+        <button data-ev="drafts">Drafts &amp; handoff</button>
+      </div>
+      <div class="ev-body" id="ev-body"></div>
+    </aside>
+  </div>
+
+  <div class="ops hidden" id="view-ops">
+    <section class="ops-main">
+      <div class="section-title">Vendor tickets the agent opened</div>
+      <div class="board" id="board"></div>
+    </section>
+    <aside class="ops-side">
+      <div class="section-title">Proactive alerts (ranked)</div>
+      <div id="alerts"></div>
+      <div class="section-title" style="margin-top:20px">Pipeline checkpoints</div>
+      <div id="runs"></div>
+    </aside>
+  </div>
+</main>
+
+<div class="toast" id="toast"></div>
+<script src="/app.js"></script>
+</body>
+</html>

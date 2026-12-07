@@ -1,0 +1,17 @@
+{
+  "_comment": "Vendor support desks the agent escalates to. Addresses use the reserved .example domain: the prototype writes to a local outbox and never sends real email. auto_ack + case_ref_pattern describe how each desk's automatic reply reports its ticket number.",
+  "carrier": {
+    "UPS":    {"support_email": "trace-requests@ups-support.example",  "escalation_email": "account-manager@ups-support.example",  "auto_ack": true,  "case_prefix": "UPS-CASE-", "case_ref_pattern": "Case Number: (UPS-CASE-\\d+)"},
+    "FedEx":  {"support_email": "claims-trace@fedex-support.example",  "escalation_email": "key-accounts@fedex-support.example",   "auto_ack": true,  "case_prefix": "FX",        "case_ref_pattern": "Case ID (FX\\d+)"},
+    "USPS":   {"support_email": "missingmail@usps-support.example",    "escalation_email": "business-alliance@usps-support.example", "auto_ack": false, "case_prefix": "USPS-",     "case_ref_pattern": "Service Request (USPS-\\d+)"},
+    "OnTrac": {"support_email": "support@ontrac-support.example",      "escalation_email": "ops-escalations@ontrac-support.example", "auto_ack": true,  "case_prefix": "OT-",       "case_ref_pattern": "Ticket (OT-\\d+)"}
+  },
+  "airline": {
+    "AI": {"name": "Air India Cargo", "support_email": "cargo-desk@airindia-cargo.example", "escalation_email": "cargo-duty-manager@airindia-cargo.example", "auto_ack": false, "case_prefix": "AIC-", "case_ref_pattern": "Reference (AIC-\\d+)"},
+    "EK": {"name": "Emirates SkyCargo", "support_email": "cargo-care@skycargo.example",      "escalation_email": "station-manager-dxb@skycargo.example",    "auto_ack": true,  "case_prefix": "SKY",  "case_ref_pattern": "Case (SKY\\d+)"},
+    "LH": {"name": "Lufthansa Cargo",   "support_email": "service@lh-cargo.example",         "escalation_email": "hub-control-fra@lh-cargo.example",        "auto_ack": false, "case_prefix": "LHC-", "case_ref_pattern": "Vorgang (LHC-\\d+)"}
+  },
+  "broker": {
+    "default": {"name": "Meridian Customs Brokers", "support_email": "ops@meridian-customs.example", "escalation_email": "branch-head@meridian-customs.example", "auto_ack": true, "case_prefix": "MCB-", "case_ref_pattern": "Ticket No\\. (MCB-\\d+)"}
+  }
+}

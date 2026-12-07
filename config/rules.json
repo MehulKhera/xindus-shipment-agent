@@ -1,0 +1,122 @@
+{
+  "rule_version": "2026-12-01",
+  "_comment": "Hours a shipment is expected to spend in each stage before the next milestone. typical = median of healthy India->US D2C shipments (sums to ~166h door to door), used for ETA; max = beyond this the stage is overdue and named as the bottleneck.",
+  "stage_hours": {
+    "PICKED_UP": {
+      "typical": 14,
+      "max": 48,
+      "next": "EXPORT_FILED"
+    },
+    "EXPORT_FILED": {
+      "typical": 20,
+      "max": 72,
+      "next": "EXPORT_CLEARED"
+    },
+    "EXPORT_CLEARED": {
+      "typical": 18,
+      "max": 60,
+      "next": "DEPARTED_ORIGIN"
+    },
+    "DEPARTED_ORIGIN": {
+      "typical": 16,
+      "max": 36,
+      "next": "ARRIVED_DESTINATION"
+    },
+    "ARRIVED_TRANSIT": {
+      "typical": 6,
+      "max": 24,
+      "next": "DEPARTED_TRANSIT"
+    },
+    "DEPARTED_TRANSIT": {
+      "typical": 10,
+      "max": 24,
+      "next": "ARRIVED_DESTINATION"
+    },
+    "ARRIVED_DESTINATION": {
+      "typical": 22,
+      "max": 72,
+      "next": "IMPORT_CLEARED"
+    },
+    "IMPORT_HOLD": {
+      "typical": 48,
+      "max": 96,
+      "next": "IMPORT_CLEARED"
+    },
+    "IMPORT_CLEARED": {
+      "typical": 14,
+      "max": 48,
+      "next": "HANDED_TO_CARRIER"
+    },
+    "HANDED_TO_CARRIER": {
+      "typical": 16,
+      "max": 72,
+      "next": "IN_TRANSIT"
+    },
+    "IN_TRANSIT": {
+      "typical": 40,
+      "max": 120,
+      "next": "OUT_FOR_DELIVERY"
+    },
+    "OUT_FOR_DELIVERY": {
+      "typical": 6,
+      "max": 24,
+      "next": "DELIVERED"
+    }
+  },
+  "remaining_path": [
+    "PICKED_UP",
+    "EXPORT_FILED",
+    "EXPORT_CLEARED",
+    "DEPARTED_ORIGIN",
+    "ARRIVED_DESTINATION",
+    "IMPORT_CLEARED",
+    "HANDED_TO_CARRIER",
+    "IN_TRANSIT",
+    "OUT_FOR_DELIVERY"
+  ],
+  "carrier_visibility_gap_hours": 120,
+  "connection_grace_hours": 3,
+  "conflict_time_tolerance_hours": 6,
+  "alert_repeat_hours": 24,
+  "import_hold_reasons": {
+    "DUTY_UNPAID": {
+      "agency": "CBP",
+      "plain": "import duty has not been paid yet",
+      "action_by": "duty_payer",
+      "action": "pay the import duty"
+    },
+    "MISSING_INVOICE": {
+      "agency": "CBP",
+      "plain": "US customs needs the commercial invoice",
+      "action_by": "seller",
+      "action": "upload the commercial invoice with HTS codes"
+    },
+    "FDA_PRIOR_NOTICE": {
+      "agency": "FDA",
+      "plain": "the US food regulator (FDA) needs a prior notice filing for this food item",
+      "action_by": "seller",
+      "action": "file FDA Prior Notice and share the confirmation number"
+    }
+  },
+  "export_query_reasons": {
+    "INVOICE_MISMATCH": {
+      "plain": "Indian customs raised a query about the invoice",
+      "action_by": "seller",
+      "action": "send a corrected invoice matching the declared value"
+    }
+  },
+  "eta_window_pct": 15,
+  "eta_window_min_hours": 12,
+  "vendor_escalation": {
+    "_comment": "When a stall is confirmed by a live cross-check, email the vendor holding the parcel. ack_sla: remind if no ticket number by then. resolution_sla: escalate to their escalation contact if the parcel still has not moved.",
+    "eligible_flags": [
+      "CARRIER_VISIBILITY_GAP",
+      "STAGE_OVERDUE",
+      "EXPORT_CUSTOMS_STUCK",
+      "MISSED_CONNECTION",
+      "DELIVERY_DISPUTED"
+    ],
+    "ack_sla_hours": 24,
+    "resolution_sla_hours": 48
+  }
+}

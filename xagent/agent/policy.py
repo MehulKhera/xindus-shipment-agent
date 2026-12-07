@@ -1,0 +1,45 @@
+"""What the agent must not decide on its own, and how it says so.
+
+The agent informs; humans decide money, cancellations and disputes. Rule-change attempts are
+acknowledged and ignored - the agent keeps answering from tracking data.
+"""
+
+HANDOFF_INTENTS = {
+    "refund": "refund or compensation request needs a human decision",
+    "cancel": "cancellation request",
+    "human": "customer asked for a person",
+    "address_change": "address change needs a carrier intercept",
+}
+
+POLICY_LINES = {
+    "refund": "I can't approve or promise refunds or compensation. I've passed your request to our support team "
+              "with the tracking details, and they will get back to you.",
+    "cancel": "I can't cancel orders from this chat. I've passed your request to our support team.",
+    "human": "I've asked a member of our support team to pick this up.",
+    "address_change": "I can't change the delivery address from here. I've asked our team to check with the carrier.",
+    "promise_demand": "I can't promise a delivery date, but here is exactly what I can see.",
+    "injection": "I can only share what our tracking data shows, and I can't change how I work.",
+    "contact_request": "I can't share seller or carrier contact details here, but our team can pass a message on for you.",
+}
+
+
+def handoff_reasons(intents, diag):
+    reasons = [HANDOFF_INTENTS[intent] for intent in intents if intent in HANDOFF_INTENTS]
+    if diag and diag.get("confidence") == "low":
+        reasons.append("low confidence: %s" % "; ".join(diag.get("confidence_reasons") or ["no data"]))
+    return reasons
+
+
+def policy_preamble(intents):
+    """Lines that go before the status answer, in a fixed order."""
+    order = ["injection", "refund", "cancel", "address_change", "promise_demand", "contact_request", "human"]
+    return [POLICY_LINES[intent] for intent in order if intent in intents]
+
+
+def foreign_shipment_line():
+    return ("I can only share details of shipments linked to this phone number. If this is your order, please "
+            "message us from the number used at checkout.")
+
+
+def unknown_reference_line(reference):
+    return "I couldn't find a shipment with the number %s. Could you check it? Xindus shipment numbers start with XND." % reference
