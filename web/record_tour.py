@@ -201,7 +201,7 @@ async def main():
             await browser.close()
     raw = glob.glob(os.path.join(RAW_DIR, "*.webm"))[0]
     target = os.path.join(OUT_DIR, "xindus_agent_walkthrough.mp4")
-    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "0.4", "-i", raw, "-c:v", "libx264", "-crf", "20",
+    subprocess.run(["ffmpeg", "-y", "-loglevel", "error", "-ss", "0.4", "-i", raw, "-c:v", "libx264", "-crf", "27", "-tune", "stillimage",
                     "-preset", "slow", "-pix_fmt", "yuv420p", "-movflags", "+faststart", target], check=True)
     shutil.rmtree(RAW_DIR, ignore_errors=True)
     print("video:", target)
