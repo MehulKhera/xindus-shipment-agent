@@ -24,7 +24,9 @@ function el(tag, attrs, ...children) {
 async function api(path, body) {
   const response = await fetch(path, body === undefined ? {} :
     { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-  return response.json();
+  const payload = await response.json();
+  if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+  return payload;
 }
 
 function fmtTime(iso, tz) {
@@ -51,7 +53,8 @@ const FLAG_STAMP = {
   MISSED_CONNECTION: ["Missed connection", "warn"], CARRIER_VISIBILITY_GAP: ["Carrier silent", "warn"],
   STAGE_OVERDUE: ["Update overdue", "warn"],
 };
-function stampFor(card) {
+// Ops view stamp (internal flag names). The customer's parcel list uses the server's customer-safe stamp.
+function opsStamp(card) {
   if (card.flag) return FLAG_STAMP[card.flag] || [card.flag, "warn"];
   if (card.stage === "DELIVERED") return ["Delivered", "done"];
   if (!card.stage) return ["No updates", "hold"];
@@ -72,13 +75,13 @@ async function loadLanding() {
   const people = await api("/api/customers");
   const grid = $("#customer-grid");
   grid.replaceChildren(...people.map((person) => {
-    const flagged = person.shipments.filter((s) => s.flag).length;
+    const flagged = person.shipments.filter((s) => s.needs_attention).length;
     return el("button", { class: "customer-card", "data-phone": person.phone, onclick: () => openCustomer(person) },
       el("div", { class: "to" }, "DELIVER TO"),
       el("div", { class: "name" }, person.name),
       el("div", { class: "phone" }, person.phone),
       el("div", { class: "parcels" },
-        person.shipments.map((s) => el("span", { class: "dot " + (s.flag ? "warn" : s.stage === "DELIVERED" ? "done" : ""), title: s.item })),
+        person.shipments.map((s) => el("span", { class: "dot " + (s.needs_attention ? "warn" : s.stage === "DELIVERED" ? "done" : ""), title: s.item })),
         el("span", { class: "count" }, `${person.shipments.length} parcels${flagged ? ` · ${flagged} need attention` : ""}`)),
       el("div", { class: "scenario" }, SCENARIO_HINTS[person.phone] || "everyday tracking questions"));
   }));
@@ -127,20 +130,19 @@ async function openCustomer(person) {
 function greet() {
   const n = state.shipments.length;
   addAgentMessage({ reply: `Hi ${state.customer.name.split(" ")[0]}! I can see ${n} parcel${n > 1 ? "s" : ""} on this number. ` +
-    "Ask me about any of them: I check the airline, customs broker and carrier live, and I'll tell you exactly what I know and what I don't." }, true);
+    "Ask me about any of them and I'll check the latest live." });
 }
 
 // ---------- parcels + suggestions ----------
 function renderParcels() {
   $("#parcel-list").replaceChildren(...state.shipments.map((s) => {
-    const [label, tone] = stampFor(s);
     return el("button", { class: "waybill" + (state.focus === s.shipment_id ? " focus" : ""), onclick: () => focusShipment(s.shipment_id) },
       el("div", { class: "row" },
-        el("div", {}, el("div", { class: "item" }, s.item), el("div", { class: "meta" }, `${s.shipment_id} · ${s.route} · ${s.carrier}`)),
-        el("span", { class: "stamp " + tone }, label)),
+        el("div", {}, el("div", { class: "item" }, s.item), el("div", { class: "meta" }, `${s.shipment_id} · ${s.carrier}`)),
+        el("span", { class: "stamp " + s.tone }, s.stamp)),
       el("div", { class: "where" }, s.stage_label),
       el("div", { class: "mini-track" }, [0, 1, 2, 3, 4, 5].map((i) =>
-        el("span", { class: i < s.journey_step ? "done" : i === s.journey_step ? "now" + (s.flag ? " warn" : "") : "" }))));
+        el("span", { class: i < s.journey_step ? "done" : i === s.journey_step ? "now" + (s.needs_attention ? " warn" : "") : "" }))));
   }));
 }
 
@@ -148,23 +150,26 @@ function renderSuggestions() {
   const ideas = [];
   for (const s of state.shipments) {
     const short = s.item.toLowerCase();
-    if (s.flag === "DELIVERY_DISPUTED" || s.stage === "DELIVERED" && s.flag) ideas.push(`My ${short} says delivered but I never got it`);
-    else if (s.flag) ideas.push(`Where is my ${short}? Nothing for days`);
+    if (s.stage === "DELIVERED" && s.needs_attention) ideas.push(`My ${short} says delivered but I never got it`);
+    else if (s.needs_attention) ideas.push(`Where is my ${short}? Nothing for days`);
   }
-  const healthy = state.shipments.find((s) => !s.flag && s.stage !== "DELIVERED");
+  const healthy = state.shipments.find((s) => !s.needs_attention && s.stage !== "DELIVERED");
   if (healthy) ideas.push(`Where is my ${healthy.item.toLowerCase()}?`);
-  ideas.push("Can you check again?", "Is it lost?", "I want a refund");
+  ideas.push("When will it arrive?", "Which airline is it on?", "Is it insured?", "I want a refund");
   $("#suggest").replaceChildren(...ideas.slice(0, 6).map((text) => el("button", { type: "button", onclick: () => send(text) }, text)));
 }
 
 // ---------- chat ----------
-const REF_PATTERN = /(ESC-\d{4}|TKT-\d{4}|ACT-\d{4}|XND\d{6}|UPS-CASE-\d+|FX\d{5,}|MCB-\d+|SKY\d+|OT-\d+|USPS-\d+|AIC-\d+|LHC-\d+)/g;
+const REF_PATTERN = /(TKT-\d{4}|XND\d{6})/g;   // the only references a customer ever sees
 function withRefs(text) {
   return text.split(REF_PATTERN).map((part, i) => (i % 2 ? el("mark", {}, part) : part));
 }
 
+// Ops trace under each reply: what the agent did to produce it. Never part of the customer's message.
 function receipts(result) {
   const chips = [];
+  if (result.intent_source === "llm") chips.push(el("span", { class: "chip ai" }, `🧠 understood by open model · ${result.llm.intents.join(", ")} · ${Math.round(result.llm.latency_ms)} ms`));
+  else if (result.llm && result.llm.error) chips.push(el("span", { class: "chip warn" }, "🧠 model unavailable → patterns"));
   if (result.mode === "refused") chips.push(el("span", { class: "chip warn" }, "🔒 ownership check: not this customer's parcel"));
   for (const [partner, r] of Object.entries(result.sources_checked || {})) {
     if (r.status === "ok") chips.push(el("span", { class: "chip ok" }, `✓ live ${partner}`));
@@ -181,21 +186,21 @@ function receipts(result) {
   if (result.ticket) chips.push(el("span", { class: "chip human" }, `👤 human handoff ${result.ticket.ticket_id}`));
   if (result.reply && result.mode !== "refused") {
     const ok = !(result.grounding_violations || []).length;
-    chips.push(el("span", { class: "chip " + (ok ? "ok" : "warn") }, ok ? `✓ grounded${(result.cited_refs || []).length ? ` · ${result.cited_refs.length} fact${result.cited_refs.length > 1 ? "s" : ""} cited` : ""}` : "⚠ reply blocked by grounding"));
+    chips.push(el("span", { class: "chip " + (ok ? "ok" : "warn") }, ok ? `✓ grounded · nothing internal${(result.cited_refs || []).length ? ` · ${result.cited_refs.length} fact${result.cited_refs.length > 1 ? "s" : ""} cited` : ""}` : "⚠ reply blocked by guard → specialist"));
   }
   if (result.latency_ms !== undefined) chips.push(el("span", { class: "chip" }, `${Math.round(result.latency_ms)} ms`));
   return chips;
 }
 
-function addAgentMessage(result, plain) {
+function addAgentMessage(result, trace) {
   const node = el("div", { class: "msg agent" },
     el("div", { class: "bubble" }, withRefs(result.reply)),
-    plain ? null : el("div", { class: "receipts" }, receipts(result)));
+    trace ? el("div", { class: "receipts" }, el("span", { class: "trace-label" }, "ops trace"), receipts(trace)) : null);
   $("#messages").append(node);
   node.scrollIntoView({ block: "end", behavior: "smooth" });
 }
 
-const THINKING = ["Checking the carrier…", "Asking the airline…", "Reading customs updates…", "Cross-checking the public tracker…"];
+const THINKING = ["Checking the latest scans…", "Reading customs updates…", "Checking with the carrier…"];
 function showTyping() {
   let i = 0;
   const label = el("span", {}, "Reading your parcels…");
@@ -215,14 +220,23 @@ async function send(text) {
   me.scrollIntoView({ block: "end", behavior: "smooth" });
   const stop = showTyping();
   const started = Date.now();
-  const result = await api("/api/chat", { phone: state.customer.phone, text });
+  let result, trace;
+  try {
+    result = await api("/api/chat", { phone: state.customer.phone, text });
+    trace = await api(`/api/ops/turn/${result.turn_id}`);   // ops view only
+  } catch (error) {
+    stop();
+    addAgentMessage({ reply: "Sorry, something went wrong on our side. Please try again in a moment." });
+    console.error("chat failed", error);
+    return;
+  }
   await new Promise((r) => setTimeout(r, Math.max(0, 900 - (Date.now() - started))));  // let the status line read
   stop();
-  addAgentMessage(result);
+  addAgentMessage(result, trace);
   state.shipments = result.shipments || state.shipments;
-  if ((result.shipment_ids || []).length === 1 && result.mode !== "refused") {
-    state.lastByShipment[result.shipment_ids[0]] = result;
-    await focusShipment(result.shipment_ids[0]);
+  if (result.focus) {
+    state.lastByShipment[result.focus] = trace;
+    await focusShipment(result.focus);
   } else {
     renderParcels();
   }
@@ -231,7 +245,7 @@ async function send(text) {
 // ---------- evidence ----------
 async function focusShipment(shipmentId) {
   state.focus = shipmentId;
-  state.evidence = await api(`/api/shipment/${shipmentId}?phone=${encodeURIComponent(state.customer.phone)}`);
+  state.evidence = await api(`/api/ops/shipment/${shipmentId}`);
   renderParcels();
   renderEvidence();
 }
@@ -264,7 +278,7 @@ function evidenceView(ev) {
   const tz = state.customer.tz;
   const last = state.lastByShipment[card.shipment_id] || {};
   const cited = new Set(last.cited_refs || []);
-  const [label, tone] = stampFor(card);
+  const [label, tone] = opsStamp(card);
   const parts = [
     el("div", { class: "ev-head" },
       el("div", {}, el("div", { class: "item" }, card.item),

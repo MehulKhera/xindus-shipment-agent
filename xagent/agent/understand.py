@@ -1,8 +1,8 @@
 """Read a customer message: what they want (intents) and which shipment they mean (references).
 
-Deterministic patterns, including common Hinglish, so behaviour is testable. An LLM fallback for
-messages that match nothing is a production next step; here an unmatched message defaults to a
-status question, which is the most common ask and the safest answer.
+Deterministic patterns first, including common Hinglish, so behaviour is testable and works with no model.
+A message no pattern explains is marked `defaulted` (read as a status question, the most common and safest
+ask); chat.py then asks the self-hosted model (agent/llm.py) to label it.
 """
 import re
 
@@ -22,9 +22,18 @@ INTENT_PATTERNS = {
     "list_all": r"all (of )?my (orders|shipments|parcels|packages)|my (orders|shipments)\b|both (orders|shipments|parcels)",
     "other_one": r"\bother (one|order|shipment|parcel|package)\b|\bthe other\b|\bsecond one\b|\banother one\b|dusra|doosra|dusre",
     "lost_question": r"\b(is|was) (it|my \w+( \w+)?) lost\b|\blost\?|kho gaya",
-    "contact_request": r"(phone|contact|number|email|whatsapp) (of|for) (the )?(seller|carrier|driver|courier)|(seller|carrier|driver|courier)'?s? (phone|contact|number|email)",
+    "contact_request": r"(phone|contact|number|e-?mail|whatsapp|address) (id )?(of|for) (the )?(seller|carrier|driver|courier|airline|broker|support|ups|fedex|usps|ontrac)"
+                     r"|(seller|carrier|driver|courier|airline|broker|ups|fedex|usps|ontrac)'?s? (phone|contact|number|e-?mail|support)"
+                     r"|which (airline|flight|broker|customs broker|partner|agent)|who is (your|the) (customs )?(broker|airline|partner|agent)"
+                     r"|(their|vendor|ups|fedex|usps|ontrac|airline|carrier) (ticket|case|claim) (number|id|no)|flight (number|no)",
+    "out_of_scope": r"how much (did|do|does|was|is|will)|\bprice\b|shipping (fee|charge|cost)s?|\binsur|\bweigh|\bheavy\b|dimension"
+                    r"|return (it|policy|the)|\bexchange\b|warranty|discount|coupon|invoice",
+    "thanks": r"^\W*(ok(ay)?\W*)?(thanks|thank you|thx|ty|great|cool|got it|shukriya|dhanyavaad?|bye|ok(ay)?)( (so much|a lot))?\W*$",
+    "greeting": r"^\W*(hi+|hello|hey|namaste|good (morning|afternoon|evening))\W*$",
+    "frustration": r"ridiculous|unacceptable|frustrat|angry|annoyed|terrible|worst|useless|fed up|so slow|taking forever|pathetic|\?\?|!!",
     "recheck": r"check again|re-?check|(can|could) you (check|verify|confirm)|please (check|verify)|double.?check|still no update",
-    "eta": r"\bwhen\b|\bkab\b|\beta\b|how long|arrive by|deliver(ed)? by|which date|what date",
+    "eta": r"\bwhen (will|would|does|do|is|can|should|might|are)\b|\bwhen'?ll\b|\bkab\b|\beta\b|how long|arrive by"
+           r"|deliver(ed)? by|which date|what date|in time for|by (mon|tues|wednes|thurs|fri|satur|sun)day",
     "status": r"where|status|track|kahan|kidhar|update|moving|stuck|delay|late|why|kya hua",
 }
 
@@ -33,12 +42,24 @@ TRACKING_LIKE = re.compile(r"\b(1Z[0-9A-Z]{10,}|D1\d{8}|\d{12,22})\b", re.IGNORE
 STOP_WORDS = {"from", "with", "pair", "gift", "set", "the", "and", "for", "box", "kit", "collective", "traders", "one", "order"}
 
 
+# Intents that are a complete ask on their own; anything else also gets a status answer.
+SELF_CONTAINED = {"status", "eta", "refund", "cancel", "not_received", "human", "address_change", "list_all",
+                  "out_of_scope", "thanks", "greeting"}
+# Customs duty is tracking data we hold, so "how much is the duty?" is a status question, not out of scope.
+IN_SCOPE_MONEY = re.compile(r"\bduty|\bcustoms|\btax")
+
+
 def detect_intents(text):
+    """Returns (intents, defaulted). defaulted = no pattern explained the message; status was assumed."""
     lowered = text.lower()
     intents = [name for name, pattern in INTENT_PATTERNS.items() if re.search(pattern, lowered)]
-    if not set(intents) & {"status", "eta", "refund", "cancel", "not_received", "human", "address_change", "list_all"}:
+    if "out_of_scope" in intents and IN_SCOPE_MONEY.search(lowered):
+        intents.remove("out_of_scope")
         intents.append("status")
-    return intents
+    defaulted = not intents
+    if not set(intents) & SELF_CONTAINED:
+        intents.append("status")
+    return intents, defaulted
 
 
 def extract_references(text):
@@ -79,4 +100,5 @@ def match_items_mentioned(text, bookings):
 
 
 def understand(text):
-    return {"intents": detect_intents(text), "references": extract_references(text)}
+    intents, defaulted = detect_intents(text)
+    return {"intents": intents, "defaulted": defaulted, "references": extract_references(text), "intent_source": "rules"}

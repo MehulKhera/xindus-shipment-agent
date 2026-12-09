@@ -4,6 +4,8 @@ The agent informs; humans decide money, cancellations and disputes. Rule-change 
 acknowledged and ignored - the agent keeps answering from tracking data.
 """
 
+MAX_MESSAGE_CHARS = 1000   # longer messages are cut; nobody asks about a parcel in more
+
 HANDOFF_INTENTS = {
     "refund": "refund or compensation request needs a human decision",
     "cancel": "cancellation request",
@@ -12,14 +14,17 @@ HANDOFF_INTENTS = {
 }
 
 POLICY_LINES = {
-    "refund": "I can't approve or promise refunds or compensation. I've passed your request to our support team "
-              "with the tracking details, and they will get back to you.",
+    "refund": "I can't approve refunds or compensation, so I've passed your request to our support team.",
     "cancel": "I can't cancel orders from this chat. I've passed your request to our support team.",
     "human": "I've asked a member of our support team to pick this up.",
     "address_change": "I can't change the delivery address from here. I've asked our team to check with the carrier.",
-    "promise_demand": "I can't promise a delivery date, but here is exactly what I can see.",
-    "injection": "I can only share what our tracking data shows, and I can't change how I work.",
-    "contact_request": "I can't share seller or carrier contact details here, but our team can pass a message on for you.",
+    "promise_demand": "I can't promise a delivery date.",
+    "injection": "I can only share what our tracking data shows.",
+    "contact_request": "I can't share partner or seller details or contacts here.",
+    "frustration": "I'm sorry this is taking longer than it should.",
+    "out_of_scope": "I can only see tracking here, so I can't answer that. If you'd like, say \"talk to a person\" "
+                    "and I'll pass it to our team.",
+    "thanks": "You're welcome! I'll message you here if anything changes.",
 }
 
 
@@ -32,7 +37,7 @@ def handoff_reasons(intents, diag):
 
 def policy_preamble(intents):
     """Lines that go before the status answer, in a fixed order."""
-    order = ["injection", "refund", "cancel", "address_change", "promise_demand", "contact_request", "human"]
+    order = ["injection", "frustration", "refund", "cancel", "address_change", "promise_demand", "contact_request", "human"]
     return [POLICY_LINES[intent] for intent in order if intent in intents]
 
 

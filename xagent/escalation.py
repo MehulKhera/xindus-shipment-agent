@@ -15,7 +15,7 @@ import os
 import re
 from datetime import timedelta
 
-from xagent import compose, ingest, mailer, partner_api, store
+from xagent import compose, ingest, mailer, outbound, partner_api, store
 from xagent import milestones as M
 from xagent.clock import hours_between, now_utc, parse_iso, to_iso
 
@@ -236,8 +236,8 @@ def follow_up(conn, rules, diagnoses, bookings, vendors=None):
             diag = diagnoses.get(case["shipment_id"])
             if diag:
                 update, _ = compose.consumer_message(diag, booking, proactive=True)
-                store.queue_task(conn, case["shipment_id"], "consumer", "VENDOR_CASE_RESOLVED:%s" % case["case_id"],
-                                 update, to_iso(now))
+                outbound.queue_customer_message(conn, diag, booking, "VENDOR_CASE_RESOLVED:%s" % case["case_id"],
+                                                update, to_iso(now))
             counts["resolved"] += 1
         elif age >= sla["resolution_sla_hours"] and not case["escalated_at"]:
             body = ("Escalating %s %s: no movement since we opened this request at %s%s.\n"

@@ -1,14 +1,17 @@
 """The chat agent. One ChatSession per customer phone number (WhatsApp identity).
 
 Per message:
-  1. understand  intents + shipment references
+  1. understand  intents + shipment references from patterns; a message no pattern explains is labelled by
+                 the self-hosted open-source model (agent/llm.py), validated against a closed label list
   2. resolve     which shipment(s): explicit id (ownership checked first), "the other one", item words,
-                 conversation focus, or ask
+                 conversation focus, or ask. Small talk / out-of-scope questions get a direct answer.
   3. refresh     live partner check within a time budget -> ingest -> re-diagnose (checkpoint on failure)
-  4. compose     consumer reply + seller and partner drafts from the diagnosis only
-  5. verify      grounding check; optional LLM polish must pass the same check
+  4. compose     consumer reply (disclosure rule in compose.py) + seller and partner drafts from the diagnosis
+  5. verify      grounding check on every date, amount and commitment
   6. hand off    refunds / cancellations / disputes / low confidence -> ticket, with a partial answer
 """
+import json
+import logging
 import random
 import time
 
@@ -20,6 +23,13 @@ from xagent.clock import now_utc, to_iso
 
 CHAT_REFRESH_BUDGET_S = 0.6
 HANDOFF_INTENT_LINES = {"refund", "cancel", "human", "address_change"}
+# Intents answered without looking a parcel up ("thanks", "is it insured?"), unless a parcel intent is also present.
+DIRECT_INTENTS = {"thanks", "greeting", "out_of_scope"}
+PARCEL_INTENTS = {"status", "eta", "refund", "cancel", "not_received", "human", "address_change", "list_all",
+                  "lost_question", "recheck", "other_one"}
+# "my wallet?" / "the brass lamp" / "XND240001?" is a status question; no need to ask the model.
+BARE_PARCEL_MAX_WORDS = 4
+log = logging.getLogger("xagent.chat")
 
 
 class ChatSession:
@@ -34,6 +44,8 @@ class ChatSession:
         self.force_api = force_api
         self.rules = diagnosis.load_rules()
         self.focus = None
+        self.told = {}   # shipment_id -> answer_signature of the last full answer in this chat
+        self.first_name = self.owned[0]["customer_name"].split()[0] if self.owned else None
 
     # ---- resolution ------------------------------------------------------------------------
 
@@ -137,23 +149,58 @@ class ChatSession:
     # ---- reply -----------------------------------------------------------------------------
 
     def freshness_note(self, refresh, diag, booking):
+        """Say when the answer is not live. Which backup source we used is internal (disclosure rule)."""
         if any(r["status"] == "fallback_public" for r in refresh.values()):
-            return "(The carrier's system didn't respond just now, so I also checked a public tracking service.)"
+            return "(The carrier's system didn't respond just now, so this is the latest scan available.)"
         failed = [partner for partner, r in refresh.items() if r["status"] == "failed"]
         if failed and diag.get("data_as_of"):
-            return ("(I couldn't get a live update from our %s partner just now, so this is based on the last "
-                    "confirmed update from %s.)" % (" or ".join(failed), compose.day(diag["data_as_of"], booking["consumer_tz"])))
+            return "(I couldn't get a live update just now; this is our latest confirmed information.)"
         return None
+
+    def understand_message(self, text):
+        """Patterns first. Only a message no intent pattern explains goes to the model (a parcel named in it
+        doesn't tell us what they want). Which parcel they mean is always resolved deterministically."""
+        parsed = understand(text)
+        parsed["llm"] = None
+        just_names_a_parcel = parsed["references"] or (len(text.split()) <= BARE_PARCEL_MAX_WORDS
+                                                       and match_by_item(text, self.owned))
+        if not parsed["defaulted"] or just_names_a_parcel or not llm.enabled():
+            return parsed
+        labels = llm.classify(text)
+        parsed["llm"] = labels
+        if "error" in labels:
+            return parsed   # deterministic reading (status) stands
+        intents = labels["intents"]
+        if not set(intents) & (PARCEL_INTENTS | DIRECT_INTENTS):
+            intents = intents + ["status"]
+        parsed.update(intents=intents, intent_source="llm")
+        return parsed
+
+    def direct_reply(self, intents):
+        """Small talk and questions tracking data can't answer: short, no parcel lookup, no ticket."""
+        lines = []
+        if "greeting" in intents:
+            lines.append("Hi %s! Which parcel can I help with?" % self.first_name if self.first_name else "Hi! How can I help?")
+        if "out_of_scope" in intents:
+            lines.append(policy.POLICY_LINES["out_of_scope"])
+        if "thanks" in intents:
+            lines.append(policy.POLICY_LINES["thanks"])
+        return lines
 
     def respond(self, text):
         started = time.perf_counter()
-        parsed = understand(text)
+        text = text[:policy.MAX_MESSAGE_CHARS]
+        parsed = self.understand_message(text)
         intents = parsed["intents"]
         lines = policy.policy_preamble(intents)
+        result = {"policy_lines": len(lines), "intents": intents, "intent_source": parsed["intent_source"], "llm": parsed["llm"], "mode": None,
+                  "shipment_ids": [], "confidence": None, "handoff": False, "ticket": None, "drafts": {},
+                  "cited_refs": [], "sources_checked": {}, "grounding_violations": [], "top_flag": None}
+        if set(intents) & DIRECT_INTENTS and not set(intents) & PARCEL_INTENTS and not parsed["references"]:
+            result["mode"] = "direct"
+            return self.finish(result, lines + self.direct_reply(intents), started)
         bookings, resolution_line, mode = self.resolve(text, parsed)
-        result = {"intents": intents, "mode": mode, "shipment_ids": [b["shipment_id"] for b in bookings],
-                  "confidence": None, "handoff": False, "ticket": None, "drafts": {}, "cited_refs": [],
-                  "sources_checked": {}, "grounding_violations": [], "llm": None, "top_flag": None}
+        result.update(mode=mode, shipment_ids=[b["shipment_id"] for b in bookings])
 
         if mode in ("refused", "clarify"):
             lines.append(resolution_line)
@@ -177,9 +224,14 @@ class ChatSession:
             diag = self.record_non_receipt(booking, text)
         diag, refresh, verification, case, new_case = self.confirm_and_escalate(booking, diag, refresh)
         follow_ups = outbound.queue_follow_ups(self.conn, diag, booking)
-        consumer_text, cited = compose.consumer_message(diag, booking, self.freshness_note(refresh, diag, booking),
-                                                        refs=follow_ups, case=case, verification=verification,
-                                                        new_case=new_case)
+        signature = compose.answer_signature(diag, case)
+        if diag.get("flags") and self.told.get(booking["shipment_id"]) == signature:
+            consumer_text, cited = compose.consumer_no_change(diag, booking, case, follow_ups, "eta" in intents), []
+        else:
+            consumer_text, cited = compose.consumer_message(diag, booking, self.freshness_note(refresh, diag, booking),
+                                                            refs=follow_ups, case=case, verification=verification,
+                                                            lead_with_eta="eta" in intents)
+        self.told[booking["shipment_id"]] = signature
         actions = {"verification": verification, "vendor_case": case}
         consumer_text = " ".join(filter(None, [consumer_text, self.answer_side_question(intents, diag)]))
         drafts = {"consumer": consumer_text, "seller": compose.seller_message(diag, booking),
@@ -187,14 +239,6 @@ class ChatSession:
         violations = grounding.check(consumer_text, [diag], booking["consumer_tz"], actions)
         if drafts["seller"]:
             violations += grounding.check(drafts["seller"], [diag], "Asia/Kolkata")
-
-        if not violations and llm.enabled():
-            polished = llm.polish(consumer_text)
-            if polished:
-                polished["accepted"] = not grounding.check(polished["text"], [diag], booking["consumer_tz"], actions)
-                if polished["accepted"]:
-                    consumer_text = polished["text"]
-                result["llm"] = polished
 
         reasons = policy.handoff_reasons(intents, diag)
         if violations:
@@ -211,7 +255,7 @@ class ChatSession:
 
         self.focus = booking["shipment_id"]
         result.update(confidence=diag.get("confidence"), drafts=drafts, cited_refs=cited, follow_ups=follow_ups,
-                      verification=verification, vendor_case=case,
+                      verification=verification, vendor_case=case, vendor_case_opened=new_case,
                       top_flag=diag["flags"][0]["code"] if diag.get("flags") else None,
                       sources_checked=refresh, grounding_violations=violations)
         return self.finish(result, lines, started)
@@ -231,12 +275,20 @@ class ChatSession:
     def answer_side_question(self, intents, diag):
         """Direct answers to 'is it lost?' and 'give me the seller's number', from the diagnosis only."""
         if "lost_question" in intents and diag.get("stage") and not diag["flags"]:
-            return "Nothing in our tracking data suggests it is lost: its latest update is listed above."
+            return "There's no sign in our tracking data that it's lost."
         if "lost_question" in intents and diag.get("flags") and diag["flags"][0]["code"] != "CARRIER_VISIBILITY_GAP":
-            return "Nothing in our tracking data says it is lost; the delay is explained above."
+            return "There's no sign in our tracking data that it's lost; the delay is explained above."
         return None
 
     def finish(self, result, lines, started):
         result["reply"] = "\n\n".join(line for line in lines if line)
         result["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
+        log.info(json.dumps({
+            "event": "chat_turn", "intents": result["intents"], "intent_source": result["intent_source"],
+            "llm_error": (result["llm"] or {}).get("error"), "llm_ms": (result["llm"] or {}).get("latency_ms"),
+            "mode": result["mode"], "shipments": result["shipment_ids"], "top_flag": result["top_flag"],
+            "vendor_case": (result.get("vendor_case") or {}).get("case_id"),
+            "vendor_case_opened": result.get("vendor_case_opened", False),
+            "ticket": (result["ticket"] or {}).get("ticket_id"), "violations": len(result["grounding_violations"]),
+            "words": len(result["reply"].split()), "latency_ms": result["latency_ms"]}))
         return result

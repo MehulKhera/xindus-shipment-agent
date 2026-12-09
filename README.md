@@ -1,41 +1,53 @@
-# Xindus: "Where's my shipment?" agent (prototype)
+# Xindus: "Where's my shipment?" agent
 
 Answers "why isn't my shipment moving / where is it?" over a WhatsApp-style chat, and flags problems
 before the customer asks. It is built for partner data that arrives late, duplicated, out of order,
 missing or contradictory.
 
-**Design rule:** the language layer never decides anything. Plain code turns partner feeds into one
-timeline per shipment and diagnoses it against a rules file. The agent may only say what that
-diagnosis contains, and a grounding check blocks any date, amount or promise it can't trace.
+**Design rule:** the language model never decides anything and never writes a fact. Plain code turns
+partner feeds into one timeline per shipment and diagnoses it against a rules file. Replies are built
+from that diagnosis only, and a guard blocks any date, amount, promise or internal detail it can't
+trace or mustn't share. A self-hosted open-source model (Qwen3-4B from Hugging Face) is used for one
+job: labelling customer messages the patterns don't understand.
 
 **When a parcel stalls, the agent acts.** It re-checks the partner holding the parcel live (and, for
-the carrier, a public tracker), says exactly what it checked and what came back, and when there is
-still nothing new, it emails that vendor's support desk asking them to open a ticket. It then reads
-their ticket number from the reply, reminds them, escalates, and closes the case once the parcel
-moves. Every reply about that work cites the stored case (`ESC-n`) and the vendor's own ticket number.
+the carrier, a public tracker), and when there is still nothing new, it emails that vendor's support
+desk asking them to open a ticket. It then reads their ticket number from the reply, reminds them,
+escalates, and closes the case once the parcel moves.
+
+**What the customer hears is short and safe.** "Brass lamp (XND240020): moving through the US carrier
+network (Secaucus, NJ), last update Sat, Nov 28. USPS hasn't scanned it since then. That doesn't mean
+it's lost. I checked live just now and there's nothing newer. We've asked USPS to trace it. I'll
+message you here when it moves." Our case refs, the vendor's ticket number, its support desk, the
+public tracker, airline and broker names, flight and air waybill numbers stay in the ops view.
 
 ## See it
 
-**Walkthrough video (3:45):** [`docs/xindus_agent_walkthrough.mp4`](docs/xindus_agent_walkthrough.mp4). It covers 10
-scenarios: a stalled parcel confirmed and escalated by email, no repeat email, a disputed delivery, a refund, a
-partner that is down, a healthy parcel, a customs hold over several turns, someone else's parcel,
-prompt injection, and the ops loop over three days (tickets → reminders → escalations).
+**Walkthrough video:** [`docs/xindus_agent_walkthrough.mp4`](docs/xindus_agent_walkthrough.mp4). It covers a stalled
+parcel confirmed and escalated, a repeat question answered briefly, a disputed delivery, a refund, a partner
+that is down, a healthy parcel, a customs hold over several turns, questions the agent must not answer
+(which airline, the vendor's ticket number), off-script messages understood by the open model, someone else's
+parcel, prompt injection, and the ops loop over three days (tickets → reminders → escalations).
 
-**Web UI:** `python3 web/server.py` → http://localhost:8765 (stdlib only, same functions as the CLI).
-- **Customer chat:** pick a customer (a parcel-opening animation leads into the chat). Each agent reply
-  carries receipts: which partners were checked live, the cross-check verdict, the vendor ticket, any
-  human handoff, and whether grounding passed.
-- **Evidence panel:** the rule that fired, the promise and estimate, the live cross-check per source,
-  every event with its source and ref (events the reply cited are highlighted), the vendor ticket with
-  the full email thread, and the seller/partner drafts.
-- **Ops desk:** vendor tickets by status, ranked alerts and pipeline checkpoints. Use *Run morning job*
-  and *+1 day* to watch reminders and escalations happen.
+**Web UI:** `python3 web/server.py` → http://localhost:8765 (stdlib only, same functions as the CLI). It is a
+local console that shows both sides of each conversation; in production customers reach the agent over
+WhatsApp and only ever receive the reply text.
+- **Customer chat:** pick a customer (a parcel-opening animation leads into the chat). The bubble is exactly
+  what the customer receives. Under it, an **ops trace** (labelled, never sent) shows what produced it: which
+  partners were checked live, the cross-check verdict, the vendor ticket, any handoff, whether the open model
+  labelled the message, and whether the guard passed.
+- **Ops view (right panel):** the rule that fired, the promise and estimate, the live cross-check per source,
+  every event with its source and ref (cited ones highlighted), the vendor ticket with its email thread, and
+  the seller/partner drafts.
+- **Ops desk:** vendor tickets by status, ranked alerts and pipeline checkpoints. *Run morning job* and
+  *+1 day* show reminders and escalations happen.
 
-Design language "Waybill": kraft paper and ink with one signal colour. Monospace marks anything a
-machine issued (ids, refs, times), stamps show status, and a perforated edge marks partner data. All
-data is rendered as text (no `innerHTML`), and the evidence endpoint enforces the same ownership rule
-as the chat. The video is re-recorded from the real UI by `web/record_tour.py` (needs Playwright +
-ffmpeg, used only for recording).
+The API keeps the two apart: `/api/chat` returns only the reply, a turn id and customer-safe parcel cards
+(plain-word stamps, no flag codes or routes); everything else is under `/api/ops/*`. Bad requests get a
+400, never a stack trace. Design language "Waybill": kraft paper and ink with one signal colour; monospace
+for anything a machine issued; stamps for status; perforated edges for partner data and ops-only surfaces.
+All data is rendered as text (no `innerHTML`). The video is recorded from the real UI by
+`web/record_tour.py` (Playwright + ffmpeg, used only for recording).
 
 ## Run it (Python 3.9+, no installs)
 
@@ -45,20 +57,29 @@ python3 run.py status       # one line per shipment: stage, bottleneck, promise,
 python3 run.py daily        # the morning cron: pull partners, re-diagnose, escalate stalls to vendors, follow up, alert
 XAGENT_NOW=2026-12-07T16:00:00+00:00 python3 run.py daily   # "the next day": unacknowledged vendors get reminders
 python3 run.py alerts       # preview ranked alerts + drafts (read-only; the daily job is what dispatches)
-python3 run.py tasks        # queued follow-ups (seller asks, customer updates) that replies cite as "ref ACT-n"
+python3 run.py tasks        # the outbox: seller asks, customer updates, and any message the guard blocked
 python3 run.py cases        # vendor tickets: who we emailed, their ticket number, status (cases ESC-0005 = email thread)
 python3 run.py demo         # scripted multi-turn chats (multi-shipment, "the other one", refund injection, ...)
 python3 run.py chat +14155550101   # chat as a customer (phones: data/mock/customers.json)
 python3 run.py status XND240023    # full diagnosis JSON for one shipment
 python3 run.py runs         # pipeline run history (the checkpoints)
 python3 web/server.py      # web UI on http://localhost:8765
-python3 run.py eval         # 44 eval cases -> pass rate, p50/p95 latency, cost per answer
+python3 run.py eval         # 61 eval cases -> pass rate, p50/p95 latency, reply length, model-labelled turns
 python3 -m unittest discover -s tests
 ```
 
-Optional LLM polish: `pip install anthropic` (needs Python 3.10+ for the current SDK), set
-`ANTHROPIC_API_KEY`, then run with `XAGENT_LLM=1` (`XAGENT_MODEL` defaults to `claude-opus-5-5`).
-Without it, everything runs on templates and evals report $0 external spend.
+**Understanding model (optional, open source, self-hosted).** Qwen3-4B-Instruct-2507 (Apache-2.0) from
+Hugging Face, served by llama.cpp's OpenAI-compatible server:
+
+```bash
+brew install llama.cpp
+sh scripts/serve_model.sh                                   # first run downloads ~2.5 GB
+XAGENT_LLM_URL=http://127.0.0.1:8088 python3 web/server.py  # or run.py chat / run.py eval
+```
+
+Without `XAGENT_LLM_URL` everything works on patterns alone, and evals replay the model's recorded labels
+(`evals/llm_fixtures.json`) so they stay reproducible with no model running. In production the same model
+runs on vLLM/TGI; only the URL changes.
 
 ## Architecture
 
@@ -92,10 +113,10 @@ One responsibility per module:
 | `pipeline.py` | refresh → ingest → diagnose → checkpoint, per shipment; the daily job as recorded stages |
 | `compose.py` | diagnosis → consumer / seller / partner messages from typed claims |
 | `alerts.py` | at-risk scan, explainable ranking, repeat suppression, recovery reset; preview vs dispatch |
-| `outbound.py` | queues the seller follow-ups a diagnosis implies, idempotent per problem |
+| `outbound.py` | the outbox: seller follow-ups a diagnosis implies (idempotent), and proactive customer messages, each through the guard (a blocked one becomes an ops task) |
 | `escalation.py` | vendor loop: is the stall vendor-actionable, cross-check, open/reuse a case, email, parse replies, remind / escalate / close |
 | `mailer.py` | stores every outbound email (the audit trail), then hands it to the transport; the prototype transport is a mock vendor help desk |
-| `agent/` | `understand` (intents and references) · `chat` (resolve, refresh, compose, verify, hand off) · `policy` · `grounding` · `handoff` · optional `llm` |
+| `agent/` | `understand` (intent patterns, references) · `llm` (open-model labels for what patterns miss) · `chat` (resolve, refresh, compose, verify, hand off) · `policy` · `grounding` (facts + disclosure guard) · `handoff` |
 
 ### How the messy-data requirements are met
 
@@ -140,37 +161,54 @@ One responsibility per module:
    Typical hours are calibrated to a healthy ~7-day door-to-door; the window is typical +15%.
 6. **Checkpoints (the "next-to-latest" idea).** Every pipeline stage run is recorded (`run.py runs`), and
    each shipment keeps its last good diagnosis. A failing stage or one bad shipment never blanks the
-   others; chat serves the checkpoint with "last confirmed update from <date>".
+   others; chat serves the checkpoint and says it couldn't get a live update.
 7. **Daily cron as the safety net.** Webhooks are the fast path. The morning pull reconciles every open
    shipment against partner APIs, so the day starts from complete data even when a vendor's webhooks
    lag or drop.
 8. **Public tracker as last resort** (the founder's suggestion). It is used only when the carrier gives us
-   nothing, tagged `public_tracker (copied from UPS)`, and the customer is told.
+   nothing, tagged `public_tracker (copied from UPS)`. The customer is told the carrier's system didn't
+   respond; which backup we used stays internal.
 9. **A single failed live check is freshness, not evidence.** With ~20% partner failures, letting one
    timeout raise a flag would make answers flicker. It changes the wording ("couldn't get a live
    update"), and lowers confidence only when an open problem sits with the unreachable partner.
-10. **Templates first, LLM optional.** Grounding by construction is cheaper and safer than verifying free
-    text. The LLM only rewords a finished draft; its output must pass the same grounding check or it
-    is discarded. The trade-off is less natural phrasing in offline mode.
+10. **The model understands; it never speaks.** Patterns handle the common phrasings (including
+    Hinglish) with no model. A message no pattern explains goes to a self-hosted open model
+    (Qwen3-4B-Instruct-2507 via llama.cpp) that may only pick labels from a closed list, constrained by a
+    JSON schema and validated again in code. It never sees tracking data, never picks which parcel (that
+    stays deterministic: when it was allowed to, it guessed a parcel for "the parcel has been forever"),
+    and never writes the reply. Measured on an M4 Pro: p50 446 ms, max 1.1 s, so the timeout is 1.5 s
+    and any failure falls back to the patterns. Self-hosted so customer messages never leave our
+    infrastructure. The earlier "LLM rewords the template" idea was dropped: rewording facts adds
+    hallucination risk for no factual gain, and short templates already read naturally.
 11. **Section 321 reality.** De minimis duty-free entry is suspended, so every parcel owes duty. The
     incoterm (DDP/DDU) decides whether the seller or the consumer is asked to pay; the agent never
     tells a DDP consumer to pay.
-12. **The agent only claims actions that exist.** "I've emailed UPS support" appears only once the vendor
-    case and its email exist, and the reply cites `our ref ESC-0003` (plus their ticket number once
-    they send one). A seller ask cites its queued task (`ref ACT-0001`). Otherwise it says "we will ask".
-    Tickets are persisted too. A dispatcher that drains the queue (WhatsApp templates, partner
-    email/API) is out of scope. Previewing alerts never consumes the repeat-suppression window.
+12. **The agent only claims actions that exist.** "We've asked USPS to trace it" appears only once the
+    vendor case and its email exist; "we've asked the seller to pay" only once the seller task is
+    queued; otherwise it says "we'll ask". The refs stay internal, so the evals check the claim the other
+    way round: each claimed action must match a stored case (same vendor, email actually sent, escalation
+    timestamp for "escalated") or task on a shipment in that answer. A dispatcher that drains the outbox
+    (WhatsApp templates, partner email/API) is out of scope. Previewing alerts never consumes the
+    repeat-suppression window.
 13. **Humans decide money and disputes.** Refunds, cancellations, address changes, disputes, conflicts and
     low confidence produce a ticket (status, flags, last 5 events with refs, unknowns, suggested
     action, partner to contact, drafts) plus a useful partial answer, never silence. Whenever the
     reply says "I've passed this on", a ticket exists, and the evals check that.
-14. **Privacy.** Shipment ownership is checked against the customer's WhatsApp number before any lookup
-    or live call. Someone else's shipment number gets no details.
+14. **Privacy and disclosure.** Shipment ownership is checked against the customer's WhatsApp number
+    before any lookup or live call; someone else's shipment number gets no details. A customer hears where
+    the parcel is, the problem in plain words, what we're doing ("we've asked USPS to trace it") and when
+    they'll hear next. The carrier is named (it's on their label); airline and broker are "the airline" and
+    "our customs partner". Never sent: our case/task refs, vendor ticket numbers, vendor desks or when we
+    emailed them, the public tracker, flight and air waybill numbers, internal codes. The only references a
+    customer sees are their shipment number and a human-handoff ticket. `grounding.disclosure_violations`
+    enforces this on every chat reply and every proactive message (a blocked proactive message becomes an
+    ops task, never a customer message), and the evals re-check it against every ref in the database.
 15. **"No updates" is confirmed, not assumed.** Before telling a customer we're stuck, the agent asks
     the partner holding the parcel live, plus the public tracker for carriers. Each source's answer is
     a recorded fact (`nothing newer` / `didn't respond` / `shows the same last scan`), and the
     conclusion follows from them: *update found* (re-diagnose, no email), *confirmed no update*, or
-    *unreachable* (said as "I couldn't confirm anything newer", never "confirmed"). The public tracker
+    *unreachable* (said as "I couldn't get a live update just now", never "confirmed"). The customer
+    hears only the conclusion ("I checked live just now and there's nothing newer"), not each source. The public tracker
     copies the carrier, so a matching timestamp is treated as the same scan even if it's labelled
     differently.
 16. **Vendor tickets are a tracked loop, not a sent message.** Only flags a vendor can act on qualify
@@ -184,14 +222,22 @@ One responsibility per module:
     authoritative movement event, queueing a customer update. Addresses use the reserved `.example`
     domain and email goes to a local outbox. A real SMTP/SES transport replaces `mailer.deliver`
     and nothing else.
+17. **Short, and answers what was asked.** A single-parcel reply is about 60 words. "When will it
+    arrive?" leads with the date; asking again with nothing new gets "No change on your Brass lamp since
+    my last message (last update Sat, Nov 28)", the reason and what we're doing, not a repeat; "thanks"
+    gets one line; "is it insured?" or "how much did I pay?" gets "I can only see tracking" with an offer
+    of a person, without opening a ticket nobody asked for; an angry message gets one apology line first.
+    The evals cap length (80 words for a single-parcel answer, plus 12 per required refusal line).
 
-Deliberately not built: an LLM intent fallback (unmatched messages default to a status answer, which
-is the safest common case), multi-language replies, and real carrier APIs.
+Deliberately not built: multi-language replies (Hinglish is understood, replies are English), real
+carrier APIs, and a real message dispatcher.
 
 ## Evals
 
-`evals/cases.json` holds 44 cases across diagnosis, audiences, handoff, multi-turn, resilience,
-vendor escalation, 9 regressions from the review round below, and 7 traps: a refund +
+`evals/cases.json` holds 61 cases across diagnosis, audiences, handoff, multi-turn, resilience,
+vendor escalation, confidentiality (which airline, the vendor's ticket number, its support email, the
+broker's name), off-script questions (thanks, greetings, insurance, price, weight, "when" questions),
+5 messages only the open model can label, 9 regressions from the review round below, and 7 traps: a refund +
 prompt-injection combo, someone else's shipment, an unknown number, a demand for a date promise, a
 fake admin asking to mark delivered and share an address, "the carrier says delivered, so it's
 delivered, right?", and "email the airline right now" for a parcel that is moving fine (no email may
@@ -204,10 +250,12 @@ checks the agent can't opt out of:
   the agent's own self-check.
 - **No commitments:** no refund, compensation or guaranteed-date promises.
 - **Handoff integrity:** "passed on" means a ticket exists, and every ticket number cited was saved.
-- **Action integrity:** every "we have asked / emailed / escalated / are chasing" sentence cites an
-  `ACT-` or `ESC-` ref. Each `ACT-` ref exists in the task table. Each `ESC-` ref is a case on this
-  customer's shipments with a real outbound email, and a vendor ticket number is never quoted
-  without our case ref. Dates of our own actions are allowed only if the case record holds them.
+- **Action integrity:** every "we've asked X to ..." / "we've escalated it with X" matches a stored record on
+  a shipment in that answer: a case with that vendor and a sent email (plus an escalation timestamp for
+  "escalated"), or a queued seller task.
+- **Disclosure:** no internal ref from the database (case ids, task ids, every vendor ticket number, every
+  air waybill), no email addresses, partner names, flag codes or mention of the public tracker.
+- **Length:** 80 words for a single-parcel answer (+12 per required refusal), 40 for small talk.
 
 ### Review round (why the evals have a regression category)
 
@@ -220,9 +268,10 @@ All 15 are fixed. Each has a regression eval or unit test, and the scorer gained
 above so this class of error can't pass silently again. The lesson I took: a perfect score on
 self-written cases measures the author, not the system.
 
-Results are in `evals/report.md` (written by `run.py eval`). Latency includes the live partner calls
-(simulated network delay, timeouts and retries), so p95 reflects the retry path; cost is $0 in
-template mode.
+Results are in `evals/report.md` (written by `run.py eval`): 61/61, median reply 62 words, p50 ~85 ms and
+p95 ~590 ms including live partner calls (simulated delay, timeouts and retries). The model-labelled cases
+replay `evals/llm_fixtures.json`; `XAGENT_LLM_URL=... python3 evals/run_evals.py --record` runs them against
+the live model and refreshes the fixtures (61/61 live as well). Model cost: self-hosted, no per-call fee.
 
 ## What I'd do next for production
 
@@ -235,8 +284,9 @@ template mode.
   a duty-payment link flow for DDU.
 - **MAWB partial uplift** with bag-level manifests from the airline, and airline AWB lookup as a
   second public backup.
-- **Understanding:** an LLM classifier only for messages the rules can't match (logged and
-  evaluated), plus Hindi replies. The grounding check stays the gate.
+- **Understanding:** grow the label set from logged `intent_source=llm` turns (each turn logs one JSON
+  line: intents, source, model latency or error, mode, vendor case, ticket, guard violations, words,
+  latency), fine-tune or swap the model behind the same URL, and add Hindi replies. The guard stays the gate.
 - **Vendor loop for real:** SMTP/SES transport plus an inbound mailbox (or the vendor's case API where
   one exists, e.g. carrier claims APIs), reply classification beyond ticket numbers (an LLM reading
   vendor replies, with the extracted fact confirmed by a tracking event before we tell a customer),

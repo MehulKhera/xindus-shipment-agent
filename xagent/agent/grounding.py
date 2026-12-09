@@ -1,8 +1,10 @@
 """Last line of defence before a message is sent: every date and amount must trace to the diagnosis,
-and no sentence may commit Xindus to money or a delivery date.
+no sentence may commit Xindus to money or a delivery date, and nothing internal may reach a customer.
 
-Templates are grounded by construction; this check matters most when an LLM rewords a draft.
+Templates are grounded and disclosure-safe by construction; this check catches a template regression
+before a customer sees it (the reply is then replaced by a specialist handoff).
 """
+import functools
 import re
 
 from xagent.clock import format_day, parse_iso
@@ -26,6 +28,39 @@ COMMITMENT_PATTERNS = [
     r"\bwill (definitely|certainly|surely) (arrive|be delivered)",
     r"\bguaranteed (delivery|to arrive)",
 ]
+
+
+# Internal identifiers that never go to a customer (compose.py disclosure rule). Shipment ids (XND...) and
+# our human-handoff tickets (TKT-...) are the only references a customer may see.
+INTERNAL_PATTERNS = [
+    (re.compile(r"\b(ESC|ACT)-\d+"), "internal case/task ref"),
+    (re.compile(r"[\w.+-]+@[\w-]+\.[\w.]+"), "email address"),
+    (re.compile(r"\b\d{3}-\d{8}\b"), "air waybill number"),
+    (re.compile(r"\b[A-Z]{2,}(?:_[A-Z]+)+\b"), "internal code"),
+    (re.compile(r"public track", re.IGNORECASE), "backup tracking source"),
+    (re.compile(r"\b(escalation contact|support desk|account manager)\b", re.IGNORECASE), "vendor desk detail"),
+]
+
+
+@functools.lru_cache(maxsize=1)
+def vendor_patterns():
+    """Vendor ticket numbers (by each desk's prefix) and airline/broker names. Carriers are on the label, so allowed."""
+    from xagent.escalation import load_vendors   # local: escalation -> outbound -> grounding would cycle at import
+    vendors = load_vendors()
+    patterns = []
+    for vendor_type, desks in vendors.items():
+        if vendor_type.startswith("_"):
+            continue
+        for key, desk in desks.items():
+            patterns.append((re.compile(r"\b%s\d+" % re.escape(desk["case_prefix"])), "vendor ticket number"))
+            if vendor_type != "carrier":
+                patterns.append((re.compile(re.escape(desk.get("name", key)), re.IGNORECASE), "partner name"))
+    return patterns
+
+
+def disclosure_violations(text):
+    return ["%s in reply: %s" % (label, match.group(0))
+            for pattern, label in INTERNAL_PATTERNS + vendor_patterns() for match in pattern.finditer(text)]
 
 
 def allowed_dates(diag, zone):
@@ -86,4 +121,4 @@ def check(text, diagnoses, zone, actions=None):
     for pattern in COMMITMENT_PATTERNS:
         if re.search(pattern, lowered):
             violations.append("forbidden commitment: /%s/" % pattern)
-    return violations
+    return violations + disclosure_violations(text)

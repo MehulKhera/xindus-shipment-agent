@@ -11,9 +11,10 @@ from datetime import timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from xagent import alerts, diagnosis, escalation, feeds, ingest, mockdata, pipeline, store, timeline  # noqa: E402
+from xagent import alerts, diagnosis, escalation, feeds, ingest, mockdata, outbound, pipeline, store, timeline  # noqa: E402
 from xagent import milestones as M  # noqa: E402
-from xagent.agent import grounding  # noqa: E402
+from xagent.agent import grounding, llm  # noqa: E402
+from xagent.agent.understand import understand  # noqa: E402
 from xagent.agent.chat import ChatSession  # noqa: E402
 from xagent.clock import local_to_utc, parse_iso  # noqa: E402
 
@@ -299,6 +300,78 @@ class VendorEscalationTest(unittest.TestCase):
         self.assertEqual(closed["status"], "resolved")
         self.assertIn("OUT_FOR_DELIVERY", closed["resolution"])
         self.assertTrue(store.find_task(self.conn, "XND240019", "consumer", "VENDOR_CASE_RESOLVED:%s" % case["case_id"]))
+
+
+
+class CustomerReplyTest(unittest.TestCase):
+    """What a customer may see, how short it is, and how messages outside the patterns are read."""
+
+    @classmethod
+    def setUpClass(cls):
+        mockdata.generate()
+        cls.conn = fresh_db()
+        ingest.replay_webhook_stream(cls.conn)
+        pipeline.diagnose_all_from_store(cls.conn)
+        pipeline.run_daily(cls.conn, seed=1)
+
+    def tearDown(self):
+        os.environ.pop("XAGENT_LLM_URL", None)
+
+    def test_disclosure_guard_blocks_internal_refs_and_allows_ours(self):
+        leaked = ("We emailed USPS (our ref ESC-0003). UPS opened case UPS-CASE-364339 on Emirates SkyCargo MAWB "
+                  "176-31000001; a public tracking service agrees. Flag CARRIER_VISIBILITY_GAP.")
+        labels = {v.split(" in reply")[0] for v in grounding.disclosure_violations(leaked)}
+        self.assertEqual(labels, {"internal case/task ref", "vendor ticket number", "partner name",
+                                  "air waybill number", "backup tracking source", "internal code"})
+        self.assertEqual(grounding.disclosure_violations("Brass lamp (XND240020), ticket TKT-0001, USPS, $18.40"), [])
+
+    def test_stall_reply_says_what_we_do_without_vendor_details(self):
+        reply = ChatSession("+16175550110", self.conn, rng=random.Random(3)).respond("where is my brass lamp?")["reply"]
+        self.assertIn("We've asked USPS to trace it", reply)
+        for internal in ("ESC-", "support", "emailed", "public track", "USPS-"):
+            self.assertNotIn(internal, reply)
+        self.assertLessEqual(len(reply.split()), 80)
+
+    def test_repeat_question_with_nothing_new_is_short(self):
+        session = ChatSession("+16175550110", self.conn, rng=random.Random(3))
+        session.respond("where is my brass lamp?")
+        again = session.respond("when will it arrive?")["reply"]
+        self.assertTrue(again.startswith("No change on your Brass lamp"))
+        self.assertIn("past the promised", again)
+
+    def test_small_talk_and_out_of_scope_answer_directly_without_a_ticket(self):
+        session = ChatSession("+16175550110", self.conn, rng=random.Random(3))
+        for text, phrase in (("thanks!", "You're welcome"), ("is my lamp insured?", "can only see tracking")):
+            result = session.respond(text)
+            self.assertEqual((result["mode"], result["handoff"]), ("direct", False))
+            self.assertIn(phrase, result["reply"])
+
+    def test_intent_patterns_on_edge_phrasings(self):
+        self.assertEqual(understand("how heavy was the box when it shipped?")["intents"], ["out_of_scope"])
+        self.assertIn("status", understand("how much is the customs duty?")["intents"])
+        self.assertEqual(understand("ok thanks")["intents"], ["thanks"])
+        self.assertTrue(understand("is it coming")["defaulted"])
+
+    def test_proactive_message_that_leaks_is_blocked_into_an_ops_task(self):
+        booking = {b["shipment_id"]: b for b in ingest.load_manifest()}["XND240020"]
+        diag = store.load_diagnosis(self.conn, "XND240020")
+        task = outbound.queue_customer_message(self.conn, diag, booking, "TEST_LEAK",
+                                               "We emailed USPS support (our ref ESC-0001).", "2026-12-06T15:00:00+00:00")
+        queued = [t for t in store.outbound_tasks(self.conn) if t["task_id"] == task][0]
+        self.assertEqual((queued["audience"], queued["reason"]), ("xindus_ops", "BLOCKED:TEST_LEAK"))
+        self.assertFalse([t for t in store.outbound_tasks(self.conn) if t["reason"] == "TEST_LEAK"])
+
+    def test_model_output_is_validated_against_the_label_list(self):
+        self.assertEqual(llm.validated('{"intents": ["refund", "delete_database", "refund"]}'), {"intents": ["refund"]})
+        self.assertIsNone(llm.validated('{"intents": ["delete_database"]}'))
+        self.assertIsNone(llm.validated("not json"))
+
+    def test_model_server_down_falls_back_to_rules_quickly(self):
+        os.environ["XAGENT_LLM_URL"] = "http://127.0.0.1:9"   # nothing listens on the discard port
+        result = ChatSession("+16175550110", self.conn, rng=random.Random(3)).respond("is it coming")
+        self.assertEqual(result["intent_source"], "rules")
+        self.assertIn("error", result["llm"])
+        self.assertLess(result["llm"]["latency_ms"], llm.TIMEOUT_S * 1000 + 200)
 
 
 if __name__ == "__main__":

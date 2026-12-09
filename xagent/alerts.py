@@ -76,7 +76,7 @@ def scan(conn, manifest, diagnoses, rules, now=None, dispatch=False):
             refs = outbound.existing_follow_ups(conn, diag, booking)
         drafts = draft(conn, diag, booking, refs)
         if dispatch and not suppressed:
-            refs["consumer"] = store.queue_task(conn, diag["shipment_id"], "consumer", reason, drafts["consumer"], to_iso(now))
+            refs["consumer"] = outbound.queue_customer_message(conn, diag, booking, reason, drafts["consumer"], to_iso(now))
             store.record_alert(conn, diag["shipment_id"], reason, to_iso(now))
         results.append({
             "rank": rank,

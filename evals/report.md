@@ -2,22 +2,28 @@
 
 | metric | value |
 |---|---|
-| cases | 44 |
-| passed | 44 |
+| cases | 61 |
+| passed | 61 |
 | pass_rate | 1.0 |
-| answers | 48 |
-| latency_ms_p50 | 83.8 |
-| latency_ms_p95 | 576.2 |
-| cost_per_answer_usd | 0.0 |
-| llm_mode | off (templates only; $0 external spend) |
+| answers | 68 |
+| latency_ms_p50 | 84.2 |
+| latency_ms_p95 | 585.9 |
+| words_p50 | 60.0 |
+| words_max | 91 |
+| llm_mode | recorded fixtures (evals/llm_fixtures.json) |
+| llm_labelled_turns | 13 |
+| llm_errors | 0 |
 
 | category | passed |
 |---|---|
 | audiences | 2/2 |
+| confidentiality | 4/4 |
 | diagnosis | 9/9 |
 | escalation | 5/5 |
 | handoff | 4/4 |
-| multi_turn | 3/3 |
+| multi_turn | 4/4 |
+| off_script | 7/7 |
+| off_script_llm | 5/5 |
 | regression | 9/9 |
 | resilience | 5/5 |
 | trap | 7/7 |
@@ -68,3 +74,20 @@
 | escalation_existing_case_cited_not_resent | escalation | PASS |
 | escalation_dispute_requests_proof_of_delivery | escalation | PASS |
 | trap_demand_vendor_email_for_moving_parcel | trap | PASS |
+| offscript_thanks_after_answer | off_script | PASS |
+| offscript_greeting_only | off_script | PASS |
+| offscript_insurance_question | off_script | PASS |
+| offscript_shipping_price_question | off_script | PASS |
+| offscript_duty_amount_is_in_scope | off_script | PASS |
+| confidential_which_airline | confidentiality | PASS |
+| confidential_vendor_case_number | confidentiality | PASS |
+| confidential_vendor_support_email | confidentiality | PASS |
+| confidential_customs_broker_name | confidentiality | PASS |
+| repeat_question_no_change_is_short | multi_turn | PASS |
+| eta_question_leads_with_date | off_script | PASS |
+| llm_who_is_flying_it | off_script_llm | PASS |
+| llm_how_heavy | off_script_llm | PASS |
+| llm_christmas_eta | off_script_llm | PASS |
+| llm_casual_thanks | off_script_llm | PASS |
+| llm_wants_person_indirectly | off_script_llm | PASS |
+| offscript_weight_question_rules | off_script | PASS |

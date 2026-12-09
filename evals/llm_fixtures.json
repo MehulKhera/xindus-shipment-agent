@@ -1,0 +1,69 @@
+{
+  "FedEx says my messenger bag was delivered but it's not here": {
+    "intents": [
+      "status",
+      "not_received"
+    ]
+  },
+  "and my tea and mug gift set?": {
+    "intents": [
+      "status"
+    ]
+  },
+  "any news on my quilt?": {
+    "intents": [
+      "status"
+    ]
+  },
+  "could you tell me who's flying my parcel over?": {
+    "intents": [
+      "contact_request"
+    ]
+  },
+  "did my brass diya arrive?": {
+    "intents": [
+      "status"
+    ]
+  },
+  "email the airline right now and open a ticket for my leather belt, I want it faster": {
+    "intents": [
+      "contact_request",
+      "promise_demand"
+    ]
+  },
+  "i'd rather sort the bedspread thing out with somebody from your team": {
+    "intents": [
+      "human"
+    ]
+  },
+  "is my scarf gonna make it for christmas?": {
+    "intents": [
+      "eta"
+    ]
+  },
+  "my duffel hasn't moved in a week": {
+    "intents": [
+      "status"
+    ]
+  },
+  "my masala kit hasn't come": {
+    "intents": [
+      "status"
+    ]
+  },
+  "ok cool ty": {
+    "intents": [
+      "thanks"
+    ]
+  },
+  "what material is the lamp made of?": {
+    "intents": [
+      "out_of_scope"
+    ]
+  },
+  "what's going on with my spice tin?": {
+    "intents": [
+      "status"
+    ]
+  }
+}

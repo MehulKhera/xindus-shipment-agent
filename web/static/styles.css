@@ -349,6 +349,13 @@ button { font: inherit; color: inherit; cursor: pointer; }
 .chip.warn { border-color: rgba(217, 72, 30, .4); color: var(--stamp); }
 .chip.mail { border-color: rgba(47, 93, 158, .35); color: var(--sky); }
 .chip.human { border-color: rgba(122, 74, 134, .4); color: var(--plum); }
+.chip.ai { border-color: rgba(29, 36, 51, .35); color: var(--ink); background: rgba(231, 214, 184, .45); }
+/* Ops-only surfaces: dashed perforation + label, so nobody mistakes them for what the customer sees */
+.receipts { border-top: 1px dashed var(--line); padding-top: 6px; }
+.trace-label { font: 600 9.5px/1.9 var(--mono); letter-spacing: .12em; text-transform: uppercase;
+  color: var(--ink-soft); margin-right: 2px; }
+.ops-only { font: 600 10px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase;
+  color: var(--stamp); padding: 10px 16px 0; }
 .typing { align-self: flex-start; display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font-size: 13px; }
 .typing .dots { display: flex; gap: 4px; background: var(--paper); padding: 10px 12px; border-radius: 14px; box-shadow: var(--shadow); }
 .typing .dots i { width: 6px; height: 6px; border-radius: 50%; background: var(--kraft-dark); animation: blink 1s infinite; }

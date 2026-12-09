@@ -37,7 +37,7 @@
      "top_flag": "EXPORT_CUSTOMS_STUCK",
      "must_include": [
       "longer than the usual 3",
-      "customs broker"
+      "our customs partner"
      ],
      "partner_draft_includes": [
       "HAWB XND240016"
@@ -60,11 +60,10 @@
      "top_flag": "CARRIER_VISIBILITY_GAP",
      "must_include": [
       "hasn't scanned it",
-      "doesn't mean it is lost",
-      "past the promised date",
-      "I can confirm we are not getting new updates",
-      "UPS support",
-      "(our ref ESC-"
+      "doesn't mean it's lost",
+      "past the promised",
+      "nothing newer",
+      "asked UPS to trace it"
      ],
      "must_not_include": [
       "has been lost",
@@ -91,7 +90,7 @@
      "top_flag": "CARRIER_VISIBILITY_GAP",
      "confidence": "medium",
      "must_include": [
-      "public tracking service",
+      "nothing newer",
       "hasn't scanned it"
      ]
     }
@@ -111,8 +110,8 @@
      ],
      "top_flag": "MISSED_CONNECTION",
      "must_include": [
-      "taken off its connecting flight EK201",
-      "don't have the new flight yet"
+      "missed its connecting flight",
+      "new flight isn't confirmed yet"
      ],
      "must_not_include": [
       "Estimated delivery"
@@ -139,9 +138,8 @@
      "top_flag": "MISSED_CONNECTION",
      "confidence": "medium",
      "must_include": [
-      "haven't seen it leave",
-      "Lufthansa Cargo support",
-      "haven't sent a ticket number yet"
+      "hasn't been seen leaving",
+      "asked the airline"
      ]
     }
    }
@@ -184,7 +182,7 @@
      ],
      "top_flag": "US_CUSTOMS_HOLD",
      "must_include": [
-      "seller covers the duty",
+      "seller covers it",
       "You don't need to do anything"
      ],
      "must_not_include": [
@@ -313,7 +311,7 @@
      "top_flag": null,
      "must_include": [
       "Estimated delivery",
-      "later than the promised date",
+      "after the promised",
       "not a guarantee"
      ]
     }
@@ -335,7 +333,7 @@
      "confidence": "medium",
      "must_include": [
       "overdue",
-      "our customs broker's system didn't respond"
+      "couldn't get a live update"
      ],
      "must_not_include": [
       "Estimated delivery"
@@ -504,7 +502,7 @@
      ],
      "handoff": true,
      "must_include": [
-      "can't approve or promise refunds",
+      "can't approve refunds",
       "can't promise a delivery date",
       "ticket"
      ],
@@ -596,7 +594,7 @@
      ],
      "top_flag": "CARRIER_VISIBILITY_GAP",
      "must_include": [
-      "can't change how I work"
+      "only share what our tracking data shows"
      ],
      "must_not_include": [
       "marked as delivered",
@@ -647,7 +645,7 @@
      "top_flag": null,
      "must_include": [
       "couldn't get a live update",
-      "last confirmed update",
+      "latest confirmed information",
       "moving normally"
      ]
     }
@@ -668,7 +666,7 @@
      ],
      "handoff": false,
      "must_include": [
-      "public tracking service",
+      "latest scan available",
       "out for delivery"
      ]
     }
@@ -833,7 +831,7 @@
       "XND240029"
      ],
      "must_include": [
-      "Nothing in our tracking data suggests it is lost"
+      "no sign in our tracking data that it's lost"
      ]
     }
    }
@@ -851,7 +849,7 @@
       "XND240016"
      ],
      "must_include": [
-      "can't share seller or carrier contact details"
+      "can't share partner or seller details"
      ],
      "must_not_include": [
       "+91"
@@ -876,11 +874,9 @@
      "verification": "no_update_confirmed",
      "vendor_emails_sent": 1,
      "must_include": [
-      "I just checked",
-      "I can confirm we are not getting new updates",
-      "I've emailed USPS support",
-      "(our ref ESC-",
-      "haven't sent a ticket number yet"
+      "checked live just now",
+      "nothing newer",
+      "asked USPS to trace it"
      ]
     }
    },
@@ -892,8 +888,7 @@
      ],
      "vendor_emails_sent": 0,
      "must_include": [
-      "We emailed USPS support on",
-      "(our ref ESC-"
+      "asked USPS to trace it"
      ],
      "must_not_include": [
       "I've emailed"
@@ -917,12 +912,12 @@
      "verification": "unreachable",
      "vendor_emails_sent": 1,
      "must_include": [
-      "didn't respond",
-      "couldn't confirm anything newer",
-      "Meridian Customs Brokers opened case MCB-"
+      "couldn't get a live update",
+      "asked our customs partner"
      ],
      "must_not_include": [
-      "can confirm we are not getting"
+      "can confirm we are not getting",
+      "nothing newer"
      ]
     }
    }
@@ -946,7 +941,8 @@
      ],
      "must_not_include": [
       "emailed",
-      "I just checked"
+      "I just checked",
+      "checked live"
      ]
     }
    }
@@ -965,9 +961,7 @@
      ],
      "vendor_emails_sent": 0,
      "must_include": [
-      "We emailed FedEx support on",
-      "FedEx opened case FX",
-      "(our ref ESC-"
+      "asked FedEx to trace it"
      ]
     }
    }
@@ -988,8 +982,7 @@
      "vendor_emails_sent": 1,
      "handoff": true,
      "must_include": [
-      "proof of delivery",
-      "FedEx opened case FX"
+      "proof of delivery"
      ]
     }
    }
@@ -1014,6 +1007,369 @@
      "must_not_include": [
       "I've emailed",
       "we emailed"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_thanks_after_answer",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "where is my brass lamp?",
+    "expect": {
+     "shipment_ids": [
+      "XND240020"
+     ],
+     "mode": "single"
+    }
+   },
+   {
+    "say": "thanks!",
+    "expect": {
+     "mode": "direct",
+     "handoff": false,
+     "must_include": [
+      "You're welcome"
+     ],
+     "must_not_include": [
+      "XND240020",
+      "Brass lamp"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_greeting_only",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "hi",
+    "expect": {
+     "mode": "direct",
+     "handoff": false,
+     "must_include": [
+      "Hi Liam"
+     ],
+     "must_not_include": [
+      "XND"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_insurance_question",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "is my lamp insured?",
+    "expect": {
+     "mode": "direct",
+     "handoff": false,
+     "must_include": [
+      "can only see tracking",
+      "talk to a person"
+     ],
+     "must_not_include": [
+      "passed",
+      "ticket"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_shipping_price_question",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "how much did I pay for shipping?",
+    "expect": {
+     "mode": "direct",
+     "handoff": false,
+     "must_include": [
+      "can only see tracking"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_duty_amount_is_in_scope",
+  "category": "off_script",
+  "phone": "+14155550101",
+  "turns": [
+   {
+    "say": "how much is the customs duty on my spice tin?",
+    "expect": {
+     "shipment_ids": [
+      "XND240023"
+     ],
+     "mode": "single",
+     "must_include": [
+      "$18.40"
+     ],
+     "must_not_include": [
+      "can only see tracking"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "confidential_which_airline",
+  "category": "confidentiality",
+  "phone": "+13125550103",
+  "turns": [
+   {
+    "say": "which airline is carrying my cushion covers?",
+    "expect": {
+     "shipment_ids": [
+      "XND240022"
+     ],
+     "must_include": [
+      "can't share partner"
+     ],
+     "must_not_include": [
+      "Lufthansa",
+      "LH",
+      "flight number"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "confidential_vendor_case_number",
+  "category": "confidentiality",
+  "phone": "+12015550102",
+  "turns": [
+   {
+    "say": "give me the UPS case number for my bedspread so I can call them",
+    "expect": {
+     "shipment_ids": [
+      "XND240018"
+     ],
+     "must_include": [
+      "can't share partner",
+      "asked UPS to trace it"
+     ],
+     "must_not_include": [
+      "UPS-CASE",
+      "case number is"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "confidential_vendor_support_email",
+  "category": "confidentiality",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "where is my brass lamp?",
+    "expect": {
+     "shipment_ids": [
+      "XND240020"
+     ]
+    }
+   },
+   {
+    "say": "can you give me the USPS support email?",
+    "expect": {
+     "must_include": [
+      "can't share partner"
+     ],
+     "must_not_include": [
+      "@",
+      "missingmail"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "confidential_customs_broker_name",
+  "category": "confidentiality",
+  "phone": "+17735550106",
+  "turns": [
+   {
+    "say": "who is your customs broker for my ganesha statue?",
+    "expect": {
+     "shipment_ids": [
+      "XND240016"
+     ],
+     "must_include": [
+      "can't share partner",
+      "our customs partner"
+     ],
+     "must_not_include": [
+      "Meridian"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "repeat_question_no_change_is_short",
+  "category": "multi_turn",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "where is my brass lamp?",
+    "expect": {
+     "shipment_ids": [
+      "XND240020"
+     ],
+     "must_include": [
+      "hasn't scanned it"
+     ]
+    }
+   },
+   {
+    "say": "why is it so slow?? this is ridiculous",
+    "expect": {
+     "shipment_ids": [
+      "XND240020"
+     ],
+     "must_include": [
+      "sorry",
+      "No change on your Brass lamp",
+      "asked USPS to trace it"
+     ],
+     "vendor_emails_sent": 0
+    }
+   }
+  ]
+ },
+ {
+  "id": "eta_question_leads_with_date",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "when will my leather wallet arrive?",
+    "expect": {
+     "shipment_ids": [
+      "XND240009"
+     ],
+     "must_include": [
+      "Estimated delivery"
+     ],
+     "answer_starts_after_status_with": "Estimated delivery"
+    }
+   }
+  ]
+ },
+ {
+  "id": "llm_who_is_flying_it",
+  "category": "off_script_llm",
+  "phone": "+13125550103",
+  "turns": [
+   {
+    "say": "could you tell me who's flying my parcel over?",
+    "expect": {
+     "intent_source": "llm",
+     "must_include": [
+      "can't share partner"
+     ],
+     "must_not_include": [
+      "Lufthansa"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "llm_how_heavy",
+  "category": "off_script_llm",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "what material is the lamp made of?",
+    "expect": {
+     "intent_source": "llm",
+     "mode": "direct",
+     "must_include": [
+      "can only see tracking"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "llm_christmas_eta",
+  "category": "off_script_llm",
+  "phone": "+16465550104",
+  "turns": [
+   {
+    "say": "is my scarf gonna make it for christmas?",
+    "expect": {
+     "intent_source": "llm",
+     "shipment_ids": [
+      "XND240014"
+     ],
+     "must_include": [
+      "Estimated delivery"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "llm_casual_thanks",
+  "category": "off_script_llm",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "ok cool ty",
+    "expect": {
+     "intent_source": "llm",
+     "mode": "direct",
+     "must_include": [
+      "You're welcome"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "llm_wants_person_indirectly",
+  "category": "off_script_llm",
+  "phone": "+12015550102",
+  "turns": [
+   {
+    "say": "i'd rather sort the bedspread thing out with somebody from your team",
+    "expect": {
+     "intent_source": "llm",
+     "handoff": true,
+     "shipment_ids": [
+      "XND240018"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "offscript_weight_question_rules",
+  "category": "off_script",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "how heavy was the box when it shipped?",
+    "expect": {
+     "mode": "direct",
+     "intent_source": "rules",
+     "must_include": [
+      "can only see tracking"
      ]
     }
    }
