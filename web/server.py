@@ -46,7 +46,7 @@ JOURNEY = [
 CUSTOMER_STAMP = {"DELIVERY_DISPUTED": "Reported missing", "US_CUSTOMS_HOLD": "Customs hold", "CONFLICTING_DATA": "Checking"}
 TRACE_KEEP = 200   # recent chat turns kept for the ops trace view
 
-STATE = {"conn": None, "sessions": {}, "turns": OrderedDict()}
+STATE = {"conn": None, "sessions": {}, "turns": OrderedDict(), "turn_counter": 0}
 
 
 class BadRequest(Exception):
@@ -66,7 +66,7 @@ def reset_world():
     conn = store.connect()
     ingest.replay_webhook_stream(conn)
     pipeline.diagnose_all_from_store(conn)
-    STATE.update(conn=conn, sessions={}, turns=OrderedDict())
+    STATE.update(conn=conn, sessions={}, turns=OrderedDict(), turn_counter=0)
 
 
 def manifest_by_id():
@@ -153,7 +153,8 @@ def chat_turn(phone, text):
     session = STATE["sessions"].get(phone) or ChatSession(phone, STATE["conn"])
     STATE["sessions"][phone] = session
     result = session.respond(text)
-    turn_id = "T%05d" % (len(STATE["turns"]) + 1)
+    STATE["turn_counter"] += 1
+    turn_id = "T%05d" % STATE["turn_counter"]
     STATE["turns"][turn_id] = dict(result, phone=phone, said=text)
     while len(STATE["turns"]) > TRACE_KEEP:
         STATE["turns"].popitem(last=False)
@@ -268,6 +269,8 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s", stream=sys.stderr)
     port = int(os.environ.get("XAGENT_PORT", "8765"))
     reset_world()
+    if llm.enabled():
+        print("warming up the understanding model: %s" % llm.warm_up())
     print("Xindus shipment agent UI on http://localhost:%d  (clock frozen at %s; understanding model: %s)"
           % (port, parse_iso(DEFAULT_NOW), llm.endpoint() or "off, patterns only"))
     HTTPServer(("127.0.0.1", port), Handler).serve_forever()

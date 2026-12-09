@@ -27,6 +27,11 @@ HANDOFF_INTENT_LINES = {"refund", "cancel", "human", "address_change"}
 DIRECT_INTENTS = {"thanks", "greeting", "out_of_scope"}
 PARCEL_INTENTS = {"status", "eta", "refund", "cancel", "not_received", "human", "address_change", "list_all",
                   "lost_question", "recheck", "other_one"}
+# Requests that need something done (not just information); never dropped when several parcels are in scope.
+ACTION_INTENTS = {"not_received", "refund", "cancel", "human", "address_change"}
+MAX_PARCELS_PER_REPLY = 3
+TRANSCRIPT_TURNS = 6        # last 6 messages (customer and agent) ride on a handoff ticket, ending with the trigger
+OFFER_PERSON_AFTER = 2      # consecutive "no change" answers on the same parcel before we offer a person
 # "my wallet?" / "the brass lamp" / "XND240001?" is a status question; no need to ask the model.
 BARE_PARCEL_MAX_WORDS = 4
 log = logging.getLogger("xagent.chat")
@@ -45,6 +50,8 @@ class ChatSession:
         self.rules = diagnosis.load_rules()
         self.focus = None
         self.told = {}   # shipment_id -> answer_signature of the last full answer in this chat
+        self.unchanged_streak = {}   # shipment_id -> consecutive "no change" answers
+        self.transcript = []
         self.first_name = self.owned[0]["customer_name"].split()[0] if self.owned else None
 
     # ---- resolution ------------------------------------------------------------------------
@@ -154,7 +161,7 @@ class ChatSession:
             return "(The carrier's system didn't respond just now, so this is the latest scan available.)"
         failed = [partner for partner, r in refresh.items() if r["status"] == "failed"]
         if failed and diag.get("data_as_of"):
-            return "(I couldn't get a live update just now; this is our latest confirmed information.)"
+            return "(Live update unavailable just now; this is our latest confirmed information.)"
         return None
 
     def understand_message(self, text):
@@ -190,98 +197,158 @@ class ChatSession:
     def respond(self, text):
         started = time.perf_counter()
         text = text[:policy.MAX_MESSAGE_CHARS]
+        self.transcript.append({"from": "customer", "text": text})
         parsed = self.understand_message(text)
         intents = parsed["intents"]
         lines = policy.policy_preamble(intents)
-        result = {"policy_lines": len(lines), "intents": intents, "intent_source": parsed["intent_source"], "llm": parsed["llm"], "mode": None,
-                  "shipment_ids": [], "confidence": None, "handoff": False, "ticket": None, "drafts": {},
-                  "cited_refs": [], "sources_checked": {}, "grounding_violations": [], "top_flag": None}
+        result = {"policy_lines": len(lines), "intents": intents, "intent_source": parsed["intent_source"],
+                  "llm": parsed["llm"], "mode": None, "shipment_ids": [], "confidence": None, "handoff": False,
+                  "ticket": None, "tickets": [], "drafts": {}, "cited_refs": [], "sources_checked": {},
+                  "grounding_violations": [], "top_flag": None}
         if set(intents) & DIRECT_INTENTS and not set(intents) & PARCEL_INTENTS and not parsed["references"]:
             result["mode"] = "direct"
-            return self.finish(result, lines + self.direct_reply(intents), started)
+            return self.finish(result, lines + self.direct_reply(intents), started, [])
         bookings, resolution_line, mode = self.resolve(text, parsed)
         result.update(mode=mode, shipment_ids=[b["shipment_id"] for b in bookings])
+        actionable = set(intents) & ACTION_INTENTS
 
         if mode in ("refused", "clarify"):
             lines.append(resolution_line)
-            self.open_ticket_if_promised(result, None, None, text, intents)
-            return self.finish(result, lines, started)
+            self.hand_off_if_needed(result, None, None, text, intents, {}, candidates=self.owned if mode == "clarify" else [])
+            return self.finish(result, lines, started, [])
 
-        if mode == "overview":
+        if mode == "overview" and not (actionable and parsed["references"]):
             diagnoses = [self.checkpoint(b) for b in bookings]
             lines.append(resolution_line)
-            lines.append("\n".join("- " + compose.consumer_one_liner(d, b) for d, b in zip(diagnoses, bookings)))
-            result["grounding_violations"] = grounding.check("\n".join(lines), diagnoses, bookings[0]["consumer_tz"])
-            self.open_ticket_if_promised(result, None, None, text, intents)
-            return self.finish(result, lines, started)
+            lines.append("\n".join("- " + compose.consumer_one_liner(d, b) if d else "- %s (%s): no tracking yet"
+                                   % (b["item"], b["shipment_id"]) for d, b in zip(diagnoses, bookings)))
+            if actionable:   # an action about "one of these": ask which, and never drop the request
+                lines.append("Which of these is it about?")
+                self.hand_off_if_needed(result, None, None, text, intents, {}, candidates=bookings)
+            return self.finish(result, lines, started, [self.evidence(d, b) for d, b in zip(diagnoses, bookings) if d])
 
-        booking = bookings[0]
-        if resolution_line:
+        # One parcel, or an action about parcels the customer named explicitly: answer each in turn.
+        selected = bookings[:MAX_PARCELS_PER_REPLY]
+        if resolution_line and mode == "single":
             lines.append(resolution_line)
+        answers = [self.answer_parcel(booking, text, intents, result) for booking in selected]
+        lines += [answer["text"] for answer in answers]
+        if len(bookings) > len(selected):
+            lines.append("Ask me about %s separately and I'll check those too."
+                         % ", ".join(b["shipment_id"] for b in bookings[len(selected):]))
+        if result["tickets"]:
+            ids = ", ".join(t["ticket_id"] for t in result["tickets"])
+            lines.append("Your ticket number is %s." % ids if set(intents) & HANDOFF_INTENT_LINES else
+                         "I've passed this to a specialist (ticket %s), who will follow up here." % ids)
+        last = answers[-1]
+        self.focus = selected[-1]["shipment_id"]
+        result.update(confidence=last["diag"].get("confidence") if last["diag"] else None, drafts=last["drafts"],
+                      cited_refs=[ref for a in answers for ref in a["cited"]], follow_ups=last["follow_ups"],
+                      verification=last["verification"], vendor_case=last["case"], vendor_case_opened=last["new_case"],
+                      top_flag=last["top_flag"], sources_checked=last["refresh"])
+        return self.finish(result, lines, started, [a["evidence"] for a in answers if a["evidence"]])
+
+    def answer_parcel(self, booking, text, intents, result):
+        """Check, act on and describe one parcel. Opens or reuses its handoff ticket; doesn't finalise the reply."""
         diag, refresh = self.current_diagnosis(booking, check_all="recheck" in intents)
+        if diag is None:   # no checkpoint and the live refresh failed: say so, and get a person on it
+            self.hand_off_if_needed(result, booking, None, text, intents, {}, extra_reasons=["no diagnosis available"])
+            return {"text": "I can't see any tracking for %s right now." % booking["shipment_id"], "diag": None,
+                    "drafts": {}, "cited": [], "follow_ups": {}, "verification": None, "case": None, "new_case": False,
+                    "top_flag": None, "refresh": refresh, "evidence": None}
         if "not_received" in intents and diag.get("stage") == M.DELIVERED and not any(
                 f["code"] == "DELIVERY_DISPUTED" for f in diag["flags"]):
             diag = self.record_non_receipt(booking, text)
         diag, refresh, verification, case, new_case = self.confirm_and_escalate(booking, diag, refresh)
         follow_ups = outbound.queue_follow_ups(self.conn, diag, booking)
         signature = compose.answer_signature(diag, case)
-        if diag.get("flags") and self.told.get(booking["shipment_id"]) == signature:
+        unchanged = bool(diag.get("flags")) and self.told.get(booking["shipment_id"]) == signature
+        self.unchanged_streak[booking["shipment_id"]] = self.unchanged_streak.get(booking["shipment_id"], 0) + 1 if unchanged else 0
+        self.told[booking["shipment_id"]] = signature
+        if unchanged:
             consumer_text, cited = compose.consumer_no_change(diag, booking, case, follow_ups, "eta" in intents), []
+            if self.unchanged_streak[booking["shipment_id"]] >= OFFER_PERSON_AFTER and "human" not in intents:
+                consumer_text += " " + policy.POLICY_LINES["offer_person"]
         else:
             consumer_text, cited = compose.consumer_message(diag, booking, self.freshness_note(refresh, diag, booking),
                                                             refs=follow_ups, case=case, verification=verification,
                                                             lead_with_eta="eta" in intents)
-        self.told[booking["shipment_id"]] = signature
-        actions = {"verification": verification, "vendor_case": case}
         consumer_text = " ".join(filter(None, [consumer_text, self.answer_side_question(intents, diag)]))
         drafts = {"consumer": consumer_text, "seller": compose.seller_message(diag, booking),
                   "partner": compose.partner_message(diag, booking)}
-        violations = grounding.check(consumer_text, [diag], booking["consumer_tz"], actions)
-        if drafts["seller"]:
-            violations += grounding.check(drafts["seller"], [diag], "Asia/Kolkata")
+        extra = []
+        if drafts["seller"] and grounding.check(drafts["seller"], [diag], "Asia/Kolkata"):   # seller boundary
+            extra.append("seller draft failed the guard")
+            drafts["seller"] = None
+        self.hand_off_if_needed(result, booking, diag, text, intents, drafts, extra_reasons=extra)
+        return {"text": consumer_text, "diag": diag, "drafts": drafts, "cited": cited, "follow_ups": follow_ups,
+                "verification": verification, "case": case, "new_case": new_case, "refresh": refresh,
+                "top_flag": diag["flags"][0]["code"] if diag.get("flags") else None,
+                "evidence": self.evidence(diag, booking, {"verification": verification, "vendor_case": case})}
 
-        reasons = policy.handoff_reasons(intents, diag)
-        if violations:
-            reasons.append("grounding check failed: %s" % "; ".join(violations))
-            consumer_text = "Let me get a specialist to confirm the details of %s for you." % booking["shipment_id"]
-        lines.append(consumer_text)
-        if reasons:
-            result["ticket"] = self.persist_ticket(handoff.build_ticket(booking, diag, text, intents, reasons, drafts))
-            result["handoff"] = True
-            if not set(intents) & HANDOFF_INTENT_LINES:
-                lines.append("I've passed this to a specialist (ticket %s), who will follow up here." % result["ticket"]["ticket_id"])
-            else:
-                lines.append("Your ticket number is %s." % result["ticket"]["ticket_id"])
+    @staticmethod
+    def evidence(diag, booking, actions=None):
+        return {"diag": diag, "zone": booking["consumer_tz"], "actions": actions or {}}
 
-        self.focus = booking["shipment_id"]
-        result.update(confidence=diag.get("confidence"), drafts=drafts, cited_refs=cited, follow_ups=follow_ups,
-                      verification=verification, vendor_case=case, vendor_case_opened=new_case,
-                      top_flag=diag["flags"][0]["code"] if diag.get("flags") else None,
-                      sources_checked=refresh, grounding_violations=violations)
-        return self.finish(result, lines, started)
+    # ---- handoff ---------------------------------------------------------------------------
 
-    def open_ticket_if_promised(self, result, booking, diag, text, intents):
-        """The policy line tells the customer we passed their request on; make that true even when we
-        could not yet tell which shipment it is about."""
-        reasons = policy.handoff_reasons(intents, diag)
-        if reasons:
-            result["ticket"] = self.persist_ticket(handoff.build_ticket(booking, diag, text, intents, reasons, {}))
-            result["handoff"] = True
+    def hand_off_if_needed(self, result, booking, diag, text, intents, drafts, candidates=(), extra_reasons=()):
+        """Open (or add to) this conversation's ticket when policy says a person must decide. One open ticket per
+        conversation and parcel: asking three times appends context instead of creating three tickets."""
+        reasons = policy.handoff_reasons(intents, diag) + list(extra_reasons)
+        if not reasons:
+            return None
+        ticket = self.upsert_ticket(booking, diag, text, intents, reasons, drafts, candidates)
+        if ticket and ticket["ticket_id"] not in [t["ticket_id"] for t in result["tickets"]]:
+            result["tickets"].append(ticket)
+            result["ticket"], result["handoff"] = ticket, True
+        return ticket
 
-    def persist_ticket(self, ticket):
-        store.save_ticket(self.conn, ticket, to_iso(now_utc()))
+    def upsert_ticket(self, booking, diag, text, intents, reasons, drafts, candidates):
+        shipment_id = booking["shipment_id"] if booking else None
+        context = {"customer": {"name": self.owned[0]["customer_name"] if self.owned else None, "phone": self.phone},
+                   "transcript": self.transcript[-TRANSCRIPT_TURNS:],
+                   "candidate_shipments": [b["shipment_id"] for b in candidates]}
+        existing = store.open_ticket(self.conn, self.phone, shipment_id)
+        if existing:
+            existing["why_handoff"] = list(dict.fromkeys(existing["why_handoff"] + reasons))
+            existing["customer_asked"] = text
+            existing.update(context)
+            store.update_ticket(self.conn, existing)
+            return existing
+        ticket = dict(handoff.build_ticket(booking, diag, text, intents, reasons, drafts), **context)
+        store.save_ticket(self.conn, ticket, to_iso(now_utc()), phone=self.phone)
         return ticket
 
     def answer_side_question(self, intents, diag):
-        """Direct answers to 'is it lost?' and 'give me the seller's number', from the diagnosis only."""
+        """Direct answers to 'is it lost?', from the diagnosis only."""
         if "lost_question" in intents and diag.get("stage") and not diag["flags"]:
             return "There's no sign in our tracking data that it's lost."
         if "lost_question" in intents and diag.get("flags") and diag["flags"][0]["code"] != "CARRIER_VISIBILITY_GAP":
             return "There's no sign in our tracking data that it's lost; the delay is explained above."
         return None
 
-    def finish(self, result, lines, started):
-        result["reply"] = "\n\n".join(line for line in lines if line)
+    # ---- the one exit --------------------------------------------------------------------
+
+    def finish(self, result, lines, started, evidence):
+        """Every reply leaves through here: the whole assembled text is checked against the facts and actions of
+        the parcels it talks about. A failing reply is never sent; a person is asked to confirm instead."""
+        reply = "\n\n".join(line for line in lines if line)
+        zone = evidence[0]["zone"] if evidence else (self.owned[0]["consumer_tz"] if self.owned else "UTC")
+        violations = grounding.check(reply, [e["diag"] for e in evidence], zone, [e["actions"] for e in evidence])
+        if violations:
+            result["grounding_violations"] = violations
+            try:
+                ticket = self.upsert_ticket(None, None, self.transcript[-1]["text"], result["intents"],
+                                            ["reply blocked by the guard: %s" % "; ".join(violations)], {}, [])
+                result.update(ticket=ticket, handoff=True)
+                reply = ("Let me get a specialist to confirm the details for you. I've passed this on (ticket %s)."
+                         % ticket["ticket_id"])
+            except Exception as error:   # can't even record the handoff: promise nothing
+                log.error("handoff persist failed: %r", error)
+                reply = "Let me get a specialist to confirm the details for you. Please bear with us."
+        result["reply"] = reply
+        self.transcript.append({"from": "agent", "text": reply})
         result["latency_ms"] = round((time.perf_counter() - started) * 1000, 1)
         log.info(json.dumps({
             "event": "chat_turn", "intents": result["intents"], "intent_source": result["intent_source"],
@@ -289,6 +356,6 @@ class ChatSession:
             "mode": result["mode"], "shipments": result["shipment_ids"], "top_flag": result["top_flag"],
             "vendor_case": (result.get("vendor_case") or {}).get("case_id"),
             "vendor_case_opened": result.get("vendor_case_opened", False),
-            "ticket": (result["ticket"] or {}).get("ticket_id"), "violations": len(result["grounding_violations"]),
-            "words": len(result["reply"].split()), "latency_ms": result["latency_ms"]}))
+            "tickets": [t["ticket_id"] for t in result["tickets"]] or ([result["ticket"]["ticket_id"]] if result["ticket"] else []),
+            "violations": len(violations), "words": len(reply.split()), "latency_ms": result["latency_ms"]}))
         return result

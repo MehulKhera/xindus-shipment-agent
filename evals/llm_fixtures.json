@@ -56,6 +56,11 @@
       "thanks"
     ]
   },
+  "still nothing on the lamp?": {
+    "intents": [
+      "status"
+    ]
+  },
   "what material is the lamp made of?": {
     "intents": [
       "out_of_scope"

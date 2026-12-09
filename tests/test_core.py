@@ -11,7 +11,7 @@ from datetime import timedelta
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from xagent import alerts, diagnosis, escalation, feeds, ingest, mockdata, outbound, pipeline, store, timeline  # noqa: E402
+from xagent import alerts, compose, diagnosis, escalation, feeds, ingest, mockdata, outbound, pipeline, store, timeline  # noqa: E402
 from xagent import milestones as M  # noqa: E402
 from xagent.agent import grounding, llm  # noqa: E402
 from xagent.agent.understand import understand  # noqa: E402
@@ -302,6 +302,42 @@ class VendorEscalationTest(unittest.TestCase):
         self.assertTrue(store.find_task(self.conn, "XND240019", "consumer", "VENDOR_CASE_RESOLVED:%s" % case["case_id"]))
 
 
+    def test_only_the_issues_own_evidence_closes_a_case(self):
+        dispute = self.case_for("XND240027")   # FedEx delivery dispute
+        later = parse_iso(dispute["last_event_at_open"]) + timedelta(hours=5)
+        store.upsert_event(self.conn, feeds.event("broker", "TEST-CLR", "XND240027", M.IMPORT_CLEARED, later, "JFK"),
+                           later.isoformat())
+        store.upsert_event(self.conn, feeds.event("carrier", "TEST-SCAN", "XND240027", M.IN_TRANSIT, later, "Newark, NJ"),
+                           later.isoformat())
+        self.conn.commit()
+        self.assertIsNone(escalation.moved_since(self.conn, dispute))   # a dispute waits for a person
+
+        gap = self.case_for("XND240020")       # USPS visibility gap: a broker event is not a carrier scan
+        store.upsert_event(self.conn, feeds.event("broker", "TEST-CLR-2", "XND240020",
+                                                  M.IMPORT_CLEARED, parse_iso(gap["last_event_at_open"]) + timedelta(hours=2), "JFK"),
+                           later.isoformat())
+        self.assertIsNone(escalation.moved_since(self.conn, gap))
+
+    def test_failed_vendor_email_is_not_claimed_and_is_retried(self):
+        os.environ["XAGENT_NOW"] = "2026-12-06T15:00:00+00:00"
+        self.conn.execute("DELETE FROM vendor_cases WHERE shipment_id='XND240018'")
+        self.conn.commit()
+        down = {"carrier": {"UPS": dict(escalation.load_vendors()["carrier"]["UPS"], transport_down=True)}}
+        diag = store.load_diagnosis(self.conn, "XND240018")
+        verification = {"conclusion": "no_update_confirmed", "sources": [], "checked_at": "2026-12-06T15:00:00+00:00"}
+        case, opened = escalation.escalate(self.conn, self.bookings["XND240018"], diag, verification, self.rules,
+                                           dict(escalation.load_vendors(), **down))
+        self.assertTrue(opened)
+        self.assertEqual(case["status"], "send_failed")
+        self.assertEqual([e["delivery"] for e in self.outbound(case["case_id"])], ["failed"])
+        line = compose.vendor_action_line(diag, self.bookings["XND240018"], case)
+        self.assertTrue(line.startswith("We're contacting UPS"))
+        diagnoses = {d["shipment_id"]: d for d in store.load_all_diagnoses(self.conn)}
+        counts = escalation.follow_up(self.conn, self.rules, diagnoses, self.bookings)   # transport back up
+        self.assertGreaterEqual(counts["resent"], 1)
+        self.assertEqual(self.outbound(case["case_id"])[0]["delivery"], "sent")
+        self.assertIn(store.get_case(self.conn, case["case_id"])["status"], ("email_sent", "acknowledged"))
+
 
 class CustomerReplyTest(unittest.TestCase):
     """What a customer may see, how short it is, and how messages outside the patterns are read."""
@@ -361,10 +397,77 @@ class CustomerReplyTest(unittest.TestCase):
         self.assertEqual((queued["audience"], queued["reason"]), ("xindus_ops", "BLOCKED:TEST_LEAK"))
         self.assertFalse([t for t in store.outbound_tasks(self.conn) if t["reason"] == "TEST_LEAK"])
 
+    def test_public_tracker_evidence_classes(self):
+        scan = parse_iso("2026-12-01T10:00:00+00:00")
+        self.assertEqual(escalation.public_tracker_result(scan + timedelta(minutes=4), scan), "same_as_carrier")
+        self.assertEqual(escalation.public_tracker_result(scan + timedelta(hours=3), scan), "newer_scan")
+        self.assertEqual(escalation.public_tracker_result(scan - timedelta(hours=3), scan), "behind")
+        self.assertEqual(escalation.public_tracker_result(None, scan), "no_data")
+        self.assertFalse({"behind", "no_data", "unreachable"} & escalation.CONFIRMING_RESULTS)
+
+    def test_reply_gate_blocks_a_leak_on_any_path(self):
+        session = ChatSession("+14155550101", self.conn, rng=random.Random(3))
+        session.owned[0] = dict(session.owned[0], item="Emirates SkyCargo ESC-9999 set")   # poisoned data
+        result = session.respond("all my orders")
+        self.assertEqual(result["mode"], "overview")
+        self.assertNotIn("ESC-9999", result["reply"])
+        self.assertTrue(result["handoff"])
+        self.assertIn("specialist", result["reply"])
+
+    def test_no_checkpoint_and_failed_refresh_gives_a_safe_answer(self):
+        session = ChatSession("+16175550110", self.conn, rng=random.Random(3))
+        session.current_diagnosis = lambda booking, check_all=False: (None, {"pipeline": {"status": "failed"}})
+        result = session.respond("where is my brass lamp?")
+        self.assertIn("can't see any tracking for XND240020", result["reply"])
+        self.assertTrue(result["handoff"])
+
+    def test_conversation_reuses_its_ticket_and_carries_the_transcript(self):
+        session = ChatSession("+16175550110", self.conn, rng=random.Random(3))
+        first = session.respond("I want a refund for the messenger bag")["ticket"]
+        second = session.respond("refund the messenger bag please")["ticket"]
+        self.assertEqual(first["ticket_id"], second["ticket_id"])
+        saved = store.load_ticket(self.conn, second["ticket_id"])
+        self.assertEqual(saved["customer"]["phone"], "+16175550110")
+        self.assertEqual(saved["transcript"][-1]["text"], "refund the messenger bag please")
+        anonymous = ChatSession("+14155550101", self.conn, rng=random.Random(3)).respond("human please")["ticket"]
+        self.assertEqual(anonymous["customer"]["phone"], "+14155550101")
+
+    def test_outbox_queues_a_fresh_notice_when_a_problem_recurs(self):
+        booking = {b["shipment_id"]: b for b in ingest.load_manifest()}["XND240019"]
+        diag = store.load_diagnosis(self.conn, "XND240019")
+        at = "2026-12-06T15:00:00+00:00"
+        first = outbound.queue_customer_message(self.conn, diag, booking, "TEST_GAP", "Duffel: first wording.", at)
+        again = outbound.queue_customer_message(self.conn, diag, booking, "TEST_GAP", "Duffel: newer wording.", at)
+        self.assertEqual(first, again)
+        self.assertEqual([t["message"] for t in store.outbound_tasks(self.conn) if t["task_id"] == first], ["Duffel: newer wording."])
+        store.clear_alerts_except(self.conn, "XND240019", [])          # problem cleared
+        recurred = outbound.queue_customer_message(self.conn, diag, booking, "TEST_GAP", "Duffel: stuck again.", at)
+        self.assertNotEqual(first, recurred)
+
+    def test_old_database_schema_is_migrated(self):
+        handle, path = tempfile.mkstemp(suffix=".db")
+        os.close(handle)
+        import sqlite3
+        old = sqlite3.connect(path)
+        old.executescript("""CREATE TABLE outbound_tasks (task_id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL,
+            audience TEXT NOT NULL, reason TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL,
+            created_at TEXT NOT NULL, UNIQUE (shipment_id, audience, reason));
+            INSERT INTO outbound_tasks VALUES ('ACT-0001','X','consumer','R','m','queued','t');
+            CREATE TABLE tickets (ticket_id TEXT PRIMARY KEY, shipment_id TEXT, created_at TEXT NOT NULL, body TEXT NOT NULL);""")
+        old.close()
+        conn = store.connect(path)
+        self.assertEqual(len(store.outbound_tasks(conn)), 1)
+        conn.execute("UPDATE outbound_tasks SET status='superseded'")
+        store.queue_task(conn, "X", "consumer", "R", "again", "t")       # allowed now: the old one is superseded
+        self.assertEqual(len(store.outbound_tasks(conn)), 2)
+        self.assertIn("phone", {r["name"] for r in conn.execute("PRAGMA table_info(tickets)")})
+
     def test_model_output_is_validated_against_the_label_list(self):
         self.assertEqual(llm.validated('{"intents": ["refund", "delete_database", "refund"]}'), {"intents": ["refund"]})
         self.assertIsNone(llm.validated('{"intents": ["delete_database"]}'))
         self.assertIsNone(llm.validated("not json"))
+        self.assertIsNone(llm.validated('{"intents": [["refund"]]}'))
+        self.assertIsNone(llm.validated('{"intents": "refund"}'))
 
     def test_model_server_down_falls_back_to_rules_quickly(self):
         os.environ["XAGENT_LLM_URL"] = "http://127.0.0.1:9"   # nothing listens on the discard port

@@ -2,16 +2,16 @@
 
 | metric | value |
 |---|---|
-| cases | 61 |
-| passed | 61 |
+| cases | 64 |
+| passed | 64 |
 | pass_rate | 1.0 |
-| answers | 68 |
-| latency_ms_p50 | 84.2 |
-| latency_ms_p95 | 585.9 |
-| words_p50 | 60.0 |
+| answers | 73 |
+| latency_ms_p50 | 97.5 |
+| latency_ms_p95 | 586.3 |
+| words_p50 | 62 |
 | words_max | 91 |
 | llm_mode | recorded fixtures (evals/llm_fixtures.json) |
-| llm_labelled_turns | 13 |
+| llm_labelled_turns | 14 |
 | llm_errors | 0 |
 
 | category | passed |
@@ -20,8 +20,8 @@
 | confidentiality | 4/4 |
 | diagnosis | 9/9 |
 | escalation | 5/5 |
-| handoff | 4/4 |
-| multi_turn | 4/4 |
+| handoff | 6/6 |
+| multi_turn | 5/5 |
 | off_script | 7/7 |
 | off_script_llm | 5/5 |
 | regression | 9/9 |
@@ -91,3 +91,6 @@
 | llm_casual_thanks | off_script_llm | PASS |
 | llm_wants_person_indirectly | off_script_llm | PASS |
 | offscript_weight_question_rules | off_script | PASS |
+| ambiguous_refund_over_several_parcels | handoff | PASS |
+| human_request_without_parcel_keeps_identity | handoff | PASS |
+| repeat_no_change_offers_a_person | multi_turn | PASS |

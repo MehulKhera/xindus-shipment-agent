@@ -92,25 +92,39 @@ def cross_check(conn, booking, diag, refresh, truth, indexes):
         for record in public:
             ingest.ingest_record(conn, "public_tracker", "public_tracker", checked_at, record, indexes, counts)
         latest = parse_iso(public[0]["latest_event_time"]) if public else None
-        if latest is None:
-            result = "no_data"
-        elif last_scan_at and latest > parse_iso(last_scan_at):
-            result = "newer_scan"
-        else:
-            result = "same_as_carrier"
+        result = public_tracker_result(latest, parse_iso(last_scan_at) if last_scan_at else None)
         sources.append({"source": "public_tracker", "name": "a public tracking service", "result": result,
                         "latest_event_time": to_iso(latest) if latest else None})
     results = {s["result"] for s in sources}
     if results & {"new_events", "newer_scan"}:
         conclusion = "update_found"
-    elif results & {"no_new_events", "same_as_carrier", "no_data"}:
+    elif results & CONFIRMING_RESULTS:
         conclusion = "no_update_confirmed"
-    elif results == {"unreachable"}:
+    elif "unreachable" in results:   # a backup with no record or an older scan can't confirm anything
         conclusion = "unreachable"
     else:
         conclusion = "not_checked"
     return {"checked_at": checked_at, "owner": owner, "issue": diag["flags"][0]["code"], "sources": sources,
             "conclusion": conclusion, "last_event_at": diag.get("data_as_of")}
+
+
+# Only an answer that speaks to our last scan confirms "nothing newer": the owner responding with nothing new,
+# or the public tracker showing that same scan. "no_data" and an older scan ("behind") prove nothing.
+CONFIRMING_RESULTS = {"no_new_events", "same_as_carrier"}
+SAME_SCAN_TOLERANCE_H = 0.1
+
+
+def public_tracker_result(latest, last_scan):
+    """Classify the public tracker's latest scan against our last carrier scan. Tolerance first, so a copy
+    a few minutes off isn't mistaken for a newer scan."""
+    if latest is None:
+        return "no_data"
+    if last_scan is None:
+        return "newer_scan"
+    gap_h = (latest - last_scan).total_seconds() / 3600
+    if abs(gap_h) <= SAME_SCAN_TOLERANCE_H:
+        return "same_as_carrier"
+    return "newer_scan" if gap_h > 0 else "behind"
 
 
 def latest_custody_scan(diag):
@@ -146,7 +160,9 @@ def escalate(conn, booking, diag, verification, rules, vendors=None):
                                        "last_event_at_open": diag.get("data_as_of"), "verification": verification})
     deadline = to_iso(parse_iso(opened_at) + timedelta(hours=rules["vendor_escalation"]["resolution_sla_hours"]))
     subject, body = vendor_request_email(case_id, vendor_name, their_ref, diag, booking, verification, deadline)
-    mailer.send_email(conn, config["support_email"], subject, body, opened_at, case_id, config)
+    _, sent = mailer.send_email(conn, config["support_email"], subject, body, opened_at, case_id, config)
+    if not sent:   # the case exists so the daily job retries; nobody may say "we've asked" yet
+        store.update_case(conn, case_id, status="send_failed")
     process_inbox(conn, vendors)
     return store.get_case(conn, case_id), True
 
@@ -185,6 +201,7 @@ SOURCE_RESULT_TEXT = {
     "newer_scan": "shows a newer scan",
     "same_as_carrier": "shows the same last scan",
     "no_data": "has no record",
+    "behind": "shows only an older scan than ours",
 }
 
 
@@ -208,11 +225,40 @@ def process_inbox(conn, vendors=None):
 
 # ---- daily follow-up -------------------------------------------------------------------------
 
+# What settles each issue: the vendor's own source reporting one of these milestones after the case opened.
+# A delivery dispute never closes itself: a person decides once proof of delivery is in.
+CARRIER_CUSTODY = {M.HANDED_TO_CARRIER, M.IN_TRANSIT, M.OUT_FOR_DELIVERY, M.DELIVERED}
+RESOLVING_MILESTONES = {
+    "CARRIER_VISIBILITY_GAP": CARRIER_CUSTODY,
+    "MISSED_CONNECTION": {M.DEPARTED_TRANSIT, M.ARRIVED_DESTINATION},
+    "EXPORT_CUSTOMS_STUCK": {M.EXPORT_CLEARED},
+    "STAGE_OVERDUE": None,   # any progress beyond the stage the parcel was in when we opened the case
+    "DELIVERY_DISPUTED": set(),
+}
+
+
+def stage_at_open(events, case):
+    before = [ev for ev in events if M.is_progress(ev["milestone"]) and ev["source"] != "public_tracker"
+              and ev["event_time"] <= case["last_event_at_open"]]
+    return max(before, key=lambda ev: M.PROGRESS_RANK[ev["milestone"]])["milestone"] if before else None
+
+
 def moved_since(conn, case):
-    """An authoritative progress event newer than our last event when the case was opened."""
-    for ev in store.events_for(conn, case["shipment_id"]):
-        if (M.is_progress(ev["milestone"]) and ev["source"] != "public_tracker"
-                and case["last_event_at_open"] and ev["event_time"] > case["last_event_at_open"]):
+    """The event that settles this case's issue: from the vendor's own source, after our baseline, and of a
+    kind that answers the issue (a broker clearance does not settle a carrier delivery dispute)."""
+    if not case["last_event_at_open"]:
+        return None
+    resolving = RESOLVING_MILESTONES.get(case["issue"], set())
+    events = store.events_for(conn, case["shipment_id"])
+    if resolving is None:
+        opened_stage = stage_at_open(events, case)
+        floor = M.PROGRESS_RANK[opened_stage] if opened_stage else -1
+    for ev in events:
+        if ev["source"] != case["vendor_type"] or ev["event_time"] <= case["last_event_at_open"]:
+            continue
+        if resolving is None and M.is_progress(ev["milestone"]) and M.PROGRESS_RANK[ev["milestone"]] > floor:
+            return ev
+        if resolving and ev["milestone"] in resolving:
             return ev
     return None
 
@@ -222,7 +268,7 @@ def follow_up(conn, rules, diagnoses, bookings, vendors=None):
     vendors = vendors or load_vendors()
     now = now_utc()
     sla = rules["vendor_escalation"]
-    counts = {"resolved": 0, "reminded": 0, "escalated": 0, "waiting": 0}
+    counts = {"resolved": 0, "reminded": 0, "escalated": 0, "resent": 0, "waiting": 0}
     process_inbox(conn, vendors)
     for case in store.open_cases(conn):
         config = vendor_config(vendors, case["vendor_type"], case["vendor_name"])
@@ -230,6 +276,15 @@ def follow_up(conn, rules, diagnoses, bookings, vendors=None):
         moved = moved_since(conn, case)
         age = hours_between(parse_iso(case["opened_at"]), now)
         subject_ref = "[Xindus %s]" % case["case_id"]
+        if case["status"] == "send_failed":
+            failed = [e for e in store.emails(conn, case["case_id"]) if e["direction"] == "out" and e["delivery"] == "failed"]
+            if failed and mailer.retry(conn, failed[0], config):
+                store.update_case(conn, case["case_id"], status="email_sent")
+                process_inbox(conn, vendors)
+                counts["resent"] += 1
+            else:
+                counts["waiting"] += 1
+            continue
         if moved:
             store.update_case(conn, case["case_id"], status="resolved", resolved_at=to_iso(now),
                               resolution="parcel moved: %s at %s" % (moved["milestone"], moved["event_time"]))
@@ -246,17 +301,19 @@ def follow_up(conn, rules, diagnoses, bookings, vendors=None):
                     % (subject_ref, case["issue"], stamp(case["opened_at"]),
                        " (your ticket %s)" % case["vendor_case_ref"] if case["vendor_case_ref"] else "",
                        config["support_email"]))
-            mailer.send_email(conn, config["escalation_email"], "ESCALATION %s %s" % (subject_ref, booking["shipment_id"]),
-                              body, to_iso(now), case["case_id"], config)
-            store.update_case(conn, case["case_id"], status="escalated", escalated_at=to_iso(now))
-            counts["escalated"] += 1
+            _, sent = mailer.send_email(conn, config["escalation_email"], "ESCALATION %s %s" % (subject_ref, booking["shipment_id"]),
+                                        body, to_iso(now), case["case_id"], config)
+            if sent:   # otherwise the next run tries again
+                store.update_case(conn, case["case_id"], status="escalated", escalated_at=to_iso(now))
+                counts["escalated"] += 1
         elif case["status"] == "email_sent" and age >= sla["ack_sla_hours"]:
             body = ("Reminder: we have not received a ticket number for %s, sent at %s. Please confirm receipt.\n\n"
                     "Xindus Shipment Operations" % (subject_ref, stamp(case["opened_at"])))
-            mailer.send_email(conn, config["support_email"], "REMINDER %s %s" % (subject_ref, booking["shipment_id"]),
-                              body, to_iso(now), case["case_id"], config)
-            store.update_case(conn, case["case_id"], status="reminded", reminded_at=to_iso(now))
-            counts["reminded"] += 1
+            _, sent = mailer.send_email(conn, config["support_email"], "REMINDER %s %s" % (subject_ref, booking["shipment_id"]),
+                                        body, to_iso(now), case["case_id"], config)
+            if sent:
+                store.update_case(conn, case["case_id"], status="reminded", reminded_at=to_iso(now))
+                counts["reminded"] += 1
         else:
             counts["waiting"] += 1
     conn.commit()

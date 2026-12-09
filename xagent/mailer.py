@@ -7,21 +7,50 @@ Mock desks behave like real ones: some auto-reply at once with a ticket number i
 job exists for.
 """
 import hashlib
+import logging
 
 from xagent import store
 
 FROM_ADDRESS = "shipment-escalations@xindus.example"
+log = logging.getLogger("xagent.mailer")
+
+
+class TransportError(Exception):
+    pass
 
 
 def send_email(conn, to_addr, subject, body, at, case_id, vendor):
+    """Store the email as queued, hand it to the transport, record the outcome. Returns (email_id, sent).
+    'sent' means the transport accepted it; callers only record an action as done when it was sent."""
     email_id = store.save_email(conn, "out", subject, body, at, case_id, to_addr, FROM_ADDRESS)
-    deliver(conn, to_addr, subject, at, case_id, vendor)
+    sent = attempt(conn, email_id, to_addr, subject, at, case_id, vendor)
     conn.commit()
-    return email_id
+    return email_id, sent
+
+
+def retry(conn, email, vendor):
+    """Re-attempt a failed outbound email (the daily job does this)."""
+    sent = attempt(conn, email["email_id"], email["to_addr"], email["subject"], email["at"], email["case_id"], vendor)
+    conn.commit()
+    return sent
+
+
+def attempt(conn, email_id, to_addr, subject, at, case_id, vendor):
+    try:
+        deliver(conn, to_addr, subject, at, case_id, vendor)
+    except (TransportError, OSError) as error:
+        store.set_delivery(conn, email_id, "failed")
+        log.warning("email not delivered: email=%s case=%s to=%s error=%r", email_id, case_id, to_addr, error)
+        return False
+    store.set_delivery(conn, email_id, "sent")
+    return True
 
 
 def deliver(conn, to_addr, subject, at, case_id, vendor):
-    """Mock vendor help desk. Auto-acknowledging desks reply with a ticket number for new requests."""
+    """Mock transport + vendor help desk. `transport_down` simulates SMTP refusing the message;
+    auto-acknowledging desks reply with a ticket number for new requests."""
+    if vendor.get("transport_down"):
+        raise TransportError("mock transport refused the message")
     if not vendor.get("auto_ack") or subject.startswith("Re:") or "REMINDER" in subject or "ESCALATION" in subject:
         return
     number = int(hashlib.sha1((case_id + to_addr).encode()).hexdigest()[:6], 16)

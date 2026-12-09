@@ -64,7 +64,8 @@ python3 run.py chat +14155550101   # chat as a customer (phones: data/mock/custo
 python3 run.py status XND240023    # full diagnosis JSON for one shipment
 python3 run.py runs         # pipeline run history (the checkpoints)
 python3 web/server.py      # web UI on http://localhost:8765
-python3 run.py eval         # 61 eval cases -> pass rate, p50/p95 latency, reply length, model-labelled turns
+python3 run.py eval         # 64 eval cases -> pass rate, p50/p95 latency, reply length; exit 1 on any failure
+python3 run.py eval --repeats 3   # + reliability: every case over 3 seeds, forced partner timeouts/429s, model down
 python3 -m unittest discover -s tests
 ```
 
@@ -228,13 +229,42 @@ One responsibility per module:
     gets one line; "is it insured?" or "how much did I pay?" gets "I can only see tracking" with an offer
     of a person, without opening a ticket nobody asked for; an angry message gets one apology line first.
     The evals cap length (80 words for a single-parcel answer, plus 12 per required refusal line).
+18. **One exit for every reply.** Whatever path built it (one parcel, several, an overview, a refusal),
+    the whole assembled reply is checked in `ChatSession.finish` against the facts and recorded actions of
+    the parcels it talks about. A reply that fails is never sent: the handoff ticket is saved first, then
+    the customer is told a specialist will confirm (and if even the ticket can't be saved, nothing is
+    promised). Seller drafts are checked at their own boundary and dropped if they fail.
+19. **A request is never dropped.** "XND240001 and XND240005 never arrived" answers each named parcel
+    (up to three), recording the non-receipt only where the carrier says delivered. "I want a refund" with
+    several parcels asks which one and opens one ticket listing the candidates. With no checkpoint and a
+    failed live check, the agent says it can't see tracking right now and hands off, instead of crashing.
+20. **A handoff carries the conversation.** Tickets hold the customer's identity from the chat (even before
+    a parcel is known), the last 6 messages ending with the one that triggered it, and candidate parcels.
+    One open ticket per conversation and parcel: asking three times adds context to one ticket. After two
+    "no change" answers in a row on the same parcel, the agent offers a person instead of repeating itself.
+21. **Evidence has to speak to our last scan.** The public tracker's answer is classified with the
+    tolerance first (a copy a few minutes off is the *same* scan), then newer / older / none. Only the owner
+    responding with nothing new, or the tracker showing that same scan, confirms "no update". An empty or
+    older backup proves nothing, so an unreachable owner stays "couldn't get a live update".
+22. **Only the issue's own evidence closes a vendor case.** A visibility gap closes on a carrier custody
+    scan, a missed connection on the airline's departure or arrival, export customs on the broker's
+    clearance, an overdue stage on progress beyond where it was when we opened the case. A delivery dispute
+    never closes itself: a person decides once proof of delivery is in.
+23. **"We've asked" means the email went out.** Every outbound email is stored as queued, then marked sent
+    (the transport accepted it) or failed. A failed request leaves the case `send_failed`, the customer hears
+    "We're contacting UPS…", and the morning job retries; reminders and escalations are recorded only when
+    sent.
+24. **Notifications have episodes.** One queued customer notice per problem, updated with the latest wording;
+    when the problem clears, the notice is superseded, so a recurrence queues a fresh one. Older databases
+    are migrated in place (`store.migrate`). Ids come from the highest issued, so a deleted row never causes
+    a reused id.
 
 Deliberately not built: multi-language replies (Hinglish is understood, replies are English), real
 carrier APIs, and a real message dispatcher.
 
 ## Evals
 
-`evals/cases.json` holds 61 cases across diagnosis, audiences, handoff, multi-turn, resilience,
+`evals/cases.json` holds 64 cases across diagnosis, audiences, handoff, multi-turn, resilience,
 vendor escalation, confidentiality (which airline, the vendor's ticket number, its support email, the
 broker's name), off-script questions (thanks, greetings, insurance, price, weight, "when" questions),
 5 messages only the open model can label, 9 regressions from the review round below, and 7 traps: a refund +
@@ -257,6 +287,13 @@ checks the agent can't opt out of:
   air waybill), no email addresses, partner names, flag codes or mention of the public tracker.
 - **Length:** 80 words for a single-parcel answer (+12 per required refusal), 40 for small talk.
 
+**Reliability (`--repeats N`).** Inspired by τ-bench's pass^k (an agent that passes once often fails on a
+repeat), every case also runs on N seeds, with each partner failure mode forced (timeout, rate limit, ok),
+and with the model down for model-labelled cases. On every one of those runs, routing and all the
+universal checks above must pass: that is the gate (`exit 1` otherwise). Separately it reports how many
+cases meet their full expectations on all seeds. The first run found that, with a partner down, the
+customs-duty reply grew past the length cap; a single-seed suite never would have.
+
 ### Review round (why the evals have a regression category)
 
 The first version passed 29/29, and an independent adversarial review (Codex, run as a second model)
@@ -268,10 +305,25 @@ All 15 are fixed. Each has a regression eval or unit test, and the scorer gained
 above so this class of error can't pass silently again. The lesson I took: a perfect score on
 self-written cases measures the author, not the system.
 
-Results are in `evals/report.md` (written by `run.py eval`): 61/61, median reply 62 words, p50 ~85 ms and
-p95 ~590 ms including live partner calls (simulated delay, timeouts and retries). The model-labelled cases
-replay `evals/llm_fixtures.json`; `XAGENT_LLM_URL=... python3 evals/run_evals.py --record` runs them against
-the live model and refreshes the fixtures (61/61 live as well). Model cost: self-hosted, no per-call fee.
+### Review round 2 (Codex, after the prod-polish round)
+
+Asked to compare the system with what teams running support agents in production report (reliability
+over capability, escalation as a product feature, output validation as the layer teams skip, production
+failures becoming regression cases), Codex found and reproduced: the overview path sending a reply its
+own guard had flagged; "XND240001 and XND240005 never arrived" silently dropping the dispute; "human
+please" creating a ticket with no customer; an empty public tracker counting as confirmation; a broker
+clearance closing a carrier delivery dispute; the outbox never re-notifying after a problem recurred;
+`{"intents":[["refund"]]}` crashing the validator; trace ids sticking after 200 turns; failing evals
+exiting 0. We then argued the fix list down to POC size (decisions 18-24). Every item has a unit test or
+eval case.
+
+Results are in `evals/report.md` (written by `run.py eval`): 64/64, median reply 62 words, p50 ~80 ms and
+p95 ~580 ms including live partner calls (simulated delay, timeouts and retries); with `--repeats 3`,
+safety holds on every run for 64/64 cases and full expectations hold on all seeds for 64/64. The
+model-labelled cases replay `evals/llm_fixtures.json`; `XAGENT_LLM_URL=... python3 evals/run_evals.py
+--record` runs them against the live model and refreshes the fixtures. The server warms the model at
+start: a cold first call exceeded the 1.5 s timeout in testing (the patterns answered instead). Model
+cost: self-hosted, no per-call fee.
 
 ## What I'd do next for production
 
@@ -294,5 +346,8 @@ the live model and refreshes the fixtures (61/61 live as well). Model cost: self
 - **Ops loop:** handoff tickets into the helpdesk with SLA timers; alert sends via WhatsApp templates
   with opt-out; monitoring on feed freshness per partner, quarantine rate, handoff rate and alert
   precision (how many alerted shipments were really late).
-- **Evals at scale:** replay real anonymised chats; an LLM judge for tone only, with factual checks
-  staying deterministic.
+- **Evals at scale:** replay real anonymised chats; every bad production conversation becomes a permanent
+  case (a frozen core plus a growing set); sample 1-5% of live turns for review; an LLM judge for tone
+  only, with factual checks staying deterministic.
+- **Shadow rollout:** replies as drafts an agent approves in the ops console (`draft → approved → sent`)
+  before the bot answers customers directly; measure how many go out unedited.

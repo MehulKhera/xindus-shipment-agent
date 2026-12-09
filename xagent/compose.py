@@ -61,17 +61,20 @@ def consumer_bottleneck_line(diag, booking, cited, refs):
     seller = booking["seller_name"]
     if code == "US_CUSTOMS_HOLD":
         if top["hold_reason"] == "DUTY_UNPAID" and top["action_by"] == "consumer":
-            duty = " of $%.2f" % top["duty_usd"] if top.get("duty_usd") else ""
-            return ("US customs is holding it until the import duty%s is paid. Under your order's terms (DDU) you "
-                    "pay this, and our team will send you the official payment link. Release usually takes about "
-                    "%d days after payment." % (duty, round(top["typical_release_hours"] / 24)))
+            duty = "$%.2f " % top["duty_usd"] if top.get("duty_usd") else ""
+            return ("US customs is holding it until the %simport duty is paid. Under your order's terms (DDU) you pay "
+                    "it; we'll send you the official payment link. Release usually takes about %d days after payment."
+                    % (duty, round(top["typical_release_hours"] / 24)))
         if top["hold_reason"] == "DUTY_UNPAID":
             return ("US customs is holding it until the import duty is paid. Your seller covers it, and %s. "
                     "You don't need to do anything."
                     % asked(refs, "seller", "we've asked %s to pay" % seller, "we're asking %s to pay" % seller))
-        return ("US customs is holding it: %s. %s. You don't need to do anything."
-                % (top["reason"], asked(refs, "seller", "We've asked %s to sort this out" % seller,
-                                        "We're asking %s to sort this out" % seller)))
+        if top["action_by"] == "seller":
+            return ("US customs is holding it: %s. %s. You don't need to do anything."
+                    % (top["reason"], asked(refs, "seller", "We've asked %s to sort this out" % seller,
+                                            "We're asking %s to sort this out" % seller)))
+        return ("US customs is holding it: %s. Our customs partner is finding out what's needed. You don't need "
+                "to do anything yet." % top["reason"])
     if code == "EXPORT_CUSTOMS_STUCK":
         if top["action_by"] == "seller":
             return ("It's still with Indian export customs: %s. %s."
@@ -134,6 +137,8 @@ def vendor_action_line(diag, booking, case):
             return None
         return "We'll ask %s to %s." % (who, VENDOR_ASK[top["code"]])
     who = vendor_display(case["vendor_type"], booking)
+    if case["status"] == "send_failed":   # our email hasn't gone out yet: say what's true
+        return "We're contacting %s to %s. I'll message you here when it moves." % (who, VENDOR_ASK[case["issue"]])
     verb = "escalated it with %s, asking them" % who if case["escalated_at"] else "asked %s" % who
     return "We've %s to %s. I'll message you here when it moves." % (verb, VENDOR_ASK[case["issue"]])
 
@@ -199,7 +204,8 @@ def consumer_message(diag, booking, freshness_note=None, proactive=False, refs=N
 def answer_signature(diag, case):
     """What the customer was told, reduced to what can change: position, problem, our action."""
     top = diag["flags"][0]["code"] if diag.get("flags") else None
-    return (diag.get("stage_ref"), top, (case or {}).get("case_id"), bool((case or {}).get("escalated_at")))
+    case = case or {}
+    return (diag.get("stage_ref"), top, case.get("case_id"), case.get("status") == "send_failed", bool(case.get("escalated_at")))
 
 
 def consumer_no_change(diag, booking, case, refs, lead_with_eta=False):

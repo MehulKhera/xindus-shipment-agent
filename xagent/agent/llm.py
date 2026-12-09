@@ -88,7 +88,10 @@ def validated(raw):
         return None
     if not isinstance(parsed, dict):
         return None
-    intents = [label for label in parsed.get("intents") or [] if label in LABELS]
+    raw_intents = parsed.get("intents")
+    if not isinstance(raw_intents, list):
+        return None
+    intents = [label for label in raw_intents if isinstance(label, str) and label in LABELS]
     return {"intents": list(dict.fromkeys(intents))} if intents else None
 
 
@@ -106,6 +109,19 @@ def classify(text):
     if labels is None:
         return {"error": "unusable output: %r" % (content or "")[:200], "latency_ms": elapsed_ms(started)}
     return dict(labels, latency_ms=elapsed_ms(started))
+
+
+def warm_up():
+    """The first request after the model loads can exceed the timeout; pay that once at startup, not on a customer."""
+    started = time.perf_counter()
+    request = urllib.request.Request(endpoint() + "/v1/chat/completions", data=json.dumps(request_body("hi")).encode(),
+                                     headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=30) as response:
+            response.read()
+    except (urllib.error.URLError, OSError) as error:
+        return {"error": "%s: %s" % (type(error).__name__, error), "latency_ms": elapsed_ms(started)}
+    return {"latency_ms": elapsed_ms(started)}
 
 
 def elapsed_ms(started):

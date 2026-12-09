@@ -312,7 +312,7 @@ function evidenceView(ev) {
   if (v) {
     const RESULT = { new_events: ["ok", "✓", "sent a newer event"], no_new_events: ["same", "=", "responded, nothing newer"],
       unreachable: ["bad", "✕", "didn't respond"], newer_scan: ["ok", "✓", "shows a newer scan"],
-      same_as_carrier: ["same", "=", "shows the same last scan"], no_data: ["same", "–", "has no record"] };
+      same_as_carrier: ["same", "=", "shows the same last scan"], no_data: ["bad", "–", "has no record"], behind: ["bad", "↓", "shows only an older scan"] };
     parts.push(el("div", { class: "card checks" },
       el("h4", {}, "Live cross-check", el("span", { class: "mono" }, fmtTime(v.checked_at, tz))),
       v.sources.map((s) => {
@@ -349,13 +349,14 @@ function caseCard(c, tz) {
     el("div", { class: "top" },
       el("div", {}, el("div", { class: "cid" }, c.case_id), el("div", { class: "vendor" }, `${c.vendor_name} · ${c.vendor_type}`),
         el("div", { class: "their" }, c.vendor_case_ref ? `their ticket: ${c.vendor_case_ref}` : "their ticket: not sent yet")),
-      el("span", { class: "stamp " + (c.status === "resolved" ? "go" : c.status === "escalated" ? "warn" : "hold") }, c.status.replace("_", " "))),
+      el("span", { class: "stamp " + (c.status === "resolved" ? "go" : ["escalated", "send_failed"].includes(c.status) ? "warn" : "hold") }, c.status.replace("_", " "))),
     el("div", { class: "lifecycle" }, LIFECYCLE.map(([key, name]) =>
       el("span", { class: (c[key] ? "done" : "") + (key === lastReached ? " now" : ""), title: c[key] ? fmtTime(c[key], tz) : "" }, name))),
     el("div", { class: "mono", style: "color:var(--ink-faint);margin-top:6px" },
       `issue ${c.issue} · opened ${fmtTime(c.opened_at, tz)}${c.resolution ? ` · ${c.resolution}` : ""}`),
     (c.emails || []).map((m) => el("div", { class: "envelope " + m.direction },
-      el("div", { class: "eh" }, el("span", {}, m.direction === "out" ? `→ ${m.to_addr}` : `← ${m.from_addr}`), el("span", {}, fmtTime(m.at, tz))),
+      el("div", { class: "eh" }, el("span", {}, m.direction === "out" ? `→ ${m.to_addr}` : `← ${m.from_addr}`),
+        el("span", {}, `${fmtTime(m.at, tz)}${m.direction === "out" && m.delivery !== "sent" ? ` · ${m.delivery.toUpperCase()}` : ""}`)),
       el("div", { class: "subj" }, m.subject),
       el("pre", {}, m.body))));
 }

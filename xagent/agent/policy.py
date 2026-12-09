@@ -25,6 +25,7 @@ POLICY_LINES = {
     "out_of_scope": "I can only see tracking here, so I can't answer that. If you'd like, say \"talk to a person\" "
                     "and I'll pass it to our team.",
     "thanks": "You're welcome! I'll message you here if anything changes.",
+    "offer_person": "If you'd like a person to look into it, just say \"talk to a person\".",
 }
 
 

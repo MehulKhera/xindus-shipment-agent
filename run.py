@@ -9,7 +9,7 @@
   python3 run.py cases                 vendor tickets: status, their case number, email thread
   python3 run.py chat +14155550101     WhatsApp-style chat as that customer
   python3 run.py demo                  scripted multi-turn conversations
-  python3 run.py eval                  run the eval suite (pass rate, p50/p95 latency, cost)
+  python3 run.py eval                  run the eval suite (pass rate, latency, reply length; exit 1 on failure)
   python3 run.py runs                  pipeline run history (checkpoints)
 """
 import json
@@ -142,15 +142,14 @@ def main(argv):
     command, args = argv[0], argv[1:]
     if command == "eval":
         from evals.run_evals import main as run_evals
-        run_evals(args)
-        return
+        return run_evals(args)
     commands = {"setup": cmd_setup, "daily": cmd_daily, "status": cmd_status, "alerts": cmd_alerts,
                 "chat": cmd_chat, "demo": cmd_demo, "runs": cmd_runs, "tasks": cmd_tasks, "cases": cmd_cases}
     if command not in commands:
         print(__doc__)
-        return
+        return 2
     commands[command](*args)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

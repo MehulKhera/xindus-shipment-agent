@@ -644,7 +644,7 @@
      "handoff": false,
      "top_flag": null,
      "must_include": [
-      "couldn't get a live update",
+      "Live update unavailable",
       "latest confirmed information",
       "moving normally"
      ]
@@ -701,12 +701,19 @@
    {
     "say": "XND240001 and XND240005 never arrived",
     "expect": {
-     "mode": "overview",
      "shipment_ids": [
       "XND240001",
       "XND240005"
      ],
+     "handoff": true,
      "must_include": [
+      "Block-print bedsheet set (XND240001)",
+      "I'm sorry it isn't with you",
+      "Leather journal (XND240005)",
+      "out for delivery",
+      "ticket"
+     ],
+     "must_not_include": [
       "Here are the shipments you asked about"
      ]
     }
@@ -1371,6 +1378,73 @@
      "must_include": [
       "can only see tracking"
      ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "ambiguous_refund_over_several_parcels",
+  "category": "handoff",
+  "phone": "+14155550101",
+  "turns": [
+   {
+    "say": "I want a refund",
+    "expect": {
+     "handoff": true,
+     "must_include": [
+      "Which of these is it about?",
+      "can't approve refunds"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "id": "human_request_without_parcel_keeps_identity",
+  "category": "handoff",
+  "phone": "+14155550101",
+  "turns": [
+   {
+    "say": "human please",
+    "expect": {
+     "handoff": true,
+     "ticket_has_customer": true
+    }
+   }
+  ]
+ },
+ {
+  "id": "repeat_no_change_offers_a_person",
+  "category": "multi_turn",
+  "phone": "+16175550110",
+  "turns": [
+   {
+    "say": "where is my brass lamp?",
+    "expect": {
+     "shipment_ids": [
+      "XND240020"
+     ]
+    }
+   },
+   {
+    "say": "any update on the lamp?",
+    "expect": {
+     "must_include": [
+      "No change"
+     ],
+     "must_not_include": [
+      "talk to a person"
+     ]
+    }
+   },
+   {
+    "say": "still nothing on the lamp?",
+    "expect": {
+     "must_include": [
+      "No change",
+      "talk to a person"
+     ],
+     "vendor_emails_sent": 0
     }
    }
   ]

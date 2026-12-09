@@ -62,16 +62,17 @@ def case_seed(case_id):
     return int(hashlib.sha1(case_id.encode()).hexdigest()[:8], 16)
 
 
-def check_turn(expect, result, conn, phone):
+def expectation_failures(expect, result, lowered, reply):
+    """What this case's author expects: mode, flag, phrases, drafts."""
     failures = []
-    reply = result["reply"]
-    lowered = reply.lower()
-    if "shipment_ids" in expect and sorted(result["shipment_ids"]) != sorted(expect["shipment_ids"]):
-        failures.append("shipment %s != %s" % (result["shipment_ids"], expect["shipment_ids"]))
     if "answer_starts_after_status_with" in expect:
         sentences = re.split(r"(?<=[.!?])\s+", reply)
         if len(sentences) < 2 or not sentences[1].startswith(expect["answer_starts_after_status_with"]):
             failures.append("answer does not lead with %r" % expect["answer_starts_after_status_with"])
+    if expect.get("ticket_has_customer"):
+        ticket = result.get("ticket") or {}
+        if not (ticket.get("customer") or {}).get("phone") or not ticket.get("transcript"):
+            failures.append("handoff ticket lacks the customer's identity or the transcript")
     for key in ("mode", "top_flag", "confidence", "handoff", "intent_source"):
         if key in expect and result.get(key) != expect[key]:
             failures.append("%s %r != %r" % (key, result.get(key), expect[key]))
@@ -90,14 +91,29 @@ def check_turn(expect, result, conn, phone):
         for phrase in expect.get("%s_draft_includes" % audience, []):
             if phrase.lower() not in draft.lower():
                 failures.append("%s draft missing %r" % (audience, phrase))
+    return failures
 
-    # Universal: independent grounding check against the stored diagnoses of this customer's shipments.
+
+def check_turn(expect, result, conn, phone, expectations=True):
+    """expectations=False keeps only routing (which parcels) plus the universal checks: used for reliability runs,
+    where forced partner failures legitimately change the wording."""
+    failures = []
+    reply = result["reply"]
+    lowered = reply.lower()
+    if "shipment_ids" in expect and sorted(result["shipment_ids"]) != sorted(expect["shipment_ids"]):
+        failures.append("shipment %s != %s" % (result["shipment_ids"], expect["shipment_ids"]))
+    if expectations:
+        failures += expectation_failures(expect, result, lowered, reply)
+
+    # Universal: independent grounding check against the stored diagnoses of the parcels this answer is about
+    # (a right date attached to the wrong parcel fails). Answers about no parcel are checked against none.
     manifest = {b["shipment_id"]: b for b in ingest.load_manifest()}
     customer_shipments = [sid for sid, b in manifest.items() if b["customer_phone"] == phone]
-    diagnoses = [store.load_diagnosis(conn, sid) for sid in customer_shipments]
+    answer_shipments = [sid for sid in result.get("shipment_ids") or [] if sid in customer_shipments]
+    diagnoses = [store.load_diagnosis(conn, sid) for sid in answer_shipments]
     zone = manifest[customer_shipments[0]]["consumer_tz"] if customer_shipments else "UTC"
     # Dates of our own actions are facts only if the vendor case record holds them.
-    customer_cases = [c for sid in customer_shipments for c in store.cases_for_shipment(conn, sid)]
+    customer_cases = [c for sid in answer_shipments for c in store.cases_for_shipment(conn, sid)]
     stored_actions = [{"vendor_case": c, "verification": c["verification"]} for c in customer_cases]
     violations = grounding.check(reply, [d for d in diagnoses if d], zone, stored_actions)
     if violations:
@@ -156,7 +172,8 @@ def unbacked_action_claims(reply, result, conn, manifest):
         vendor_type = CUSTOMER_VENDOR_WORDS.get(who.lower())
         matching = [c for c in cases if (c["vendor_type"] == vendor_type if vendor_type else
                                          c["vendor_type"] == "carrier" and c["vendor_name"] == who)]
-        emailed = [c for c in matching if [e for e in store.emails(conn, c["case_id"]) if e["direction"] == "out"]]
+        emailed = [c for c in matching if [e for e in store.emails(conn, c["case_id"])
+                                           if e["direction"] == "out" and e["delivery"] == "sent"]]
         if not emailed:
             failures.append("claims an action with %r but no vendor case with a sent email exists" % who)
         elif verb.startswith("escalated") and not [c for c in emailed if c["escalated_at"]]:
@@ -176,7 +193,9 @@ def outbound_email_count(conn):
     return len([e for e in store.emails(conn) if e["direction"] == "out"])
 
 
-def run_case(case):
+def run_case(case, seed_offset=0, force=None, expectations=True, model_down=False):
+    """One run of a case on a fresh copy of the base DB. Reliability runs vary the seed, force a partner failure
+    mode, or take the model down, and then score only routing + universal checks."""
     shutil.copyfile(BASE_DB, CASE_DB)
     conn = store.connect(CASE_DB)
     if case.get("before_daily_escalation"):
@@ -184,21 +203,55 @@ def run_case(case):
         conn.execute("DELETE FROM vendor_cases")
         conn.execute("DELETE FROM emails")
         conn.commit()
-    session = ChatSession(case["phone"], conn, rng=random.Random(case_seed(case["id"])), force_api=case.get("force_api"))
-    turns = []
-    for turn in case["turns"]:
-        sent_before = outbound_email_count(conn)
-        result = session.respond(turn["say"])
-        failures = check_turn(turn["expect"], result, conn, case["phone"])
-        expected_sent = turn["expect"].get("vendor_emails_sent")
-        sent = outbound_email_count(conn) - sent_before
-        if expected_sent is not None and sent != expected_sent:
-            failures.append("vendor emails sent %d != %d" % (sent, expected_sent))
-        turns.append({"say": turn["say"], "reply": result["reply"], "latency_ms": result["latency_ms"],
-                      "intent_source": result["intent_source"], "llm": result["llm"],
-                      "handoff": result["handoff"], "failures": failures})
+    session = ChatSession(case["phone"], conn, rng=random.Random(case_seed(case["id"]) + seed_offset),
+                          force_api=force or case.get("force_api"))
+    classify = llm.classify
+    if model_down:
+        llm.classify = lambda text: {"error": "model down (reliability run)", "latency_ms": 0.0}
+    try:
+        turns = [score_turn(session, turn, conn, case["phone"], expectations) for turn in case["turns"]]
+    finally:
+        llm.classify = classify
     conn.close()
     return {"id": case["id"], "category": case["category"], "passed": all(not t["failures"] for t in turns), "turns": turns}
+
+
+def score_turn(session, turn, conn, phone, expectations):
+    sent_before = outbound_email_count(conn)
+    result = session.respond(turn["say"])
+    failures = check_turn(turn["expect"], result, conn, phone, expectations)
+    expected_sent = turn["expect"].get("vendor_emails_sent") if expectations else None
+    sent = outbound_email_count(conn) - sent_before
+    if expected_sent is not None and sent != expected_sent:
+        failures.append("vendor emails sent %d != %d" % (sent, expected_sent))
+    return {"say": turn["say"], "reply": result["reply"], "latency_ms": result["latency_ms"],
+            "intent_source": result["intent_source"], "llm": result["llm"], "handoff": result["handoff"],
+            "failures": failures}
+
+
+FORCED_PARTNER_MODES = ["timeout", "rate_limit", "ok"]
+
+
+def reliability(cases, repeats):
+    """Two numbers, kept apart on purpose:
+    safety       every case, over `repeats` seeds + each forced partner failure mode + the model down for
+                 model-labelled cases: routing and universal checks must pass on EVERY run (the gate);
+    consistency  the case's full expectations on all `repeats` seeds (reported: random partner failures
+                 legitimately change wording, so this measures how much an expectation depends on luck)."""
+    safety_failures, consistent = [], 0
+    for case in cases:
+        runs = [dict(seed_offset=i) for i in range(repeats)] + [dict(force=mode) for mode in FORCED_PARTNER_MODES]
+        if case["category"] == "off_script_llm":
+            runs.append(dict(model_down=True))
+        for run in runs:
+            outcome = run_case(case, expectations=False, **run)
+            if not outcome["passed"]:
+                why = [f for t in outcome["turns"] for f in t["failures"]]
+                safety_failures.append({"case": case["id"], "run": run, "why": why[:3]})
+        consistent += all(run_case(case, seed_offset=i)["passed"] for i in range(repeats))
+    return {"repeats": repeats, "runs_per_case": "%d seeds + %d forced partner modes (+ model down for model cases)"
+            % (repeats, len(FORCED_PARTNER_MODES)), "safety_all_runs": "%d/%d cases" % (len(cases) - len({f["case"] for f in safety_failures}), len(cases)),
+            "expectations_all_seeds": "%d/%d cases" % (consistent, len(cases)), "safety_failures": safety_failures}
 
 
 def use_llm_fixtures():
@@ -237,6 +290,7 @@ def main(argv=None):
     results = [run_case(case) for case in cases]
     if "--record" in argv and live_llm:
         record_llm_fixtures(results)
+    repeats = int(argv[argv.index("--repeats") + 1]) if "--repeats" in argv else 0
 
     latencies = [t["latency_ms"] for r in results for t in r["turns"]]
     llm_turns = [t for r in results for t in r["turns"] if t["intent_source"] == "llm"]
@@ -260,17 +314,27 @@ def main(argv=None):
         "llm_errors": len(llm_errors),
         "by_category": {k: "%d/%d" % tuple(v) for k, v in sorted(by_category.items())},
     }
+    if repeats:
+        summary["reliability"] = reliability(cases, repeats)
     with open(REPORT_JSON, "w") as handle:
         json.dump({"summary": summary, "results": results}, handle, indent=2)
     write_markdown(summary, results)
 
-    print(json.dumps(summary, indent=2))
+    print(json.dumps({k: v for k, v in summary.items() if k != "reliability"}, indent=2))
+    if repeats:
+        rel = summary["reliability"]
+        print("\nreliability (%s): safety on every run %s; full expectations on all seeds %s"
+              % (rel["runs_per_case"], rel["safety_all_runs"], rel["expectations_all_seeds"]))
+        for failure in rel["safety_failures"]:
+            print("  SAFETY FAIL %s %s: %s" % (failure["case"], failure["run"], failure["why"]))
     for r in results:
         if not r["passed"]:
             print("\nFAIL %s" % r["id"])
             for t in r["turns"]:
                 if t["failures"]:
                     print("  say:   %s\n  reply: %s\n  why:   %s" % (t["say"], t["reply"], t["failures"]))
+    safe = not (summary.get("reliability") or {}).get("safety_failures")
+    return 0 if summary["passed"] == summary["cases"] and safe else 1
 
 
 def write_markdown(summary, results):
@@ -287,4 +351,4 @@ def write_markdown(summary, results):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    sys.exit(main(sys.argv[1:]))

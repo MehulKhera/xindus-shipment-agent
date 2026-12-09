@@ -53,15 +53,18 @@ CREATE TABLE IF NOT EXISTS outbound_tasks (
     audience TEXT NOT NULL,             -- seller | airline | broker | carrier | consumer
     reason TEXT NOT NULL,               -- flag code that triggered it
     message TEXT NOT NULL,
-    status TEXT NOT NULL,               -- queued (a dispatcher would move it to sent / failed)
-    created_at TEXT NOT NULL,
-    UNIQUE (shipment_id, audience, reason)
+    status TEXT NOT NULL,               -- queued | superseded (a dispatcher would move queued to sent / failed)
+    created_at TEXT NOT NULL
 );
+-- One queued task per problem; once superseded (problem cleared) a recurrence queues a fresh one.
+CREATE UNIQUE INDEX IF NOT EXISTS one_queued_task ON outbound_tasks (shipment_id, audience, reason) WHERE status = 'queued';
 CREATE TABLE IF NOT EXISTS tickets (
     ticket_id TEXT PRIMARY KEY,
     shipment_id TEXT,
     created_at TEXT NOT NULL,
-    body TEXT NOT NULL
+    body TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open',   -- open | closed (a helpdesk closes it)
+    phone TEXT                            -- the customer's chat identity, so a conversation reuses its open ticket
 );
 CREATE TABLE IF NOT EXISTS emails (
     email_id TEXT PRIMARY KEY,
@@ -72,7 +75,8 @@ CREATE TABLE IF NOT EXISTS emails (
     subject TEXT NOT NULL,
     body TEXT NOT NULL,
     at TEXT NOT NULL,
-    processed INTEGER NOT NULL DEFAULT 0
+    processed INTEGER NOT NULL DEFAULT 0,
+    delivery TEXT NOT NULL DEFAULT 'sent'  -- outbound: queued -> sent (transport accepted) | failed
 );
 CREATE TABLE IF NOT EXISTS vendor_cases (
     case_id TEXT PRIMARY KEY,           -- our reference, e.g. ESC-0001 (in every email subject)
@@ -80,7 +84,7 @@ CREATE TABLE IF NOT EXISTS vendor_cases (
     vendor_type TEXT NOT NULL,          -- carrier | airline | broker
     vendor_name TEXT NOT NULL,
     issue TEXT NOT NULL,                -- flag code that triggered it
-    status TEXT NOT NULL,               -- email_sent | acknowledged | reminded | escalated | resolved
+    status TEXT NOT NULL,               -- send_failed | email_sent | acknowledged | reminded | escalated | resolved
     vendor_case_ref TEXT,               -- their ticket number, parsed from their reply
     opened_at TEXT NOT NULL,
     acknowledged_at TEXT,
@@ -128,8 +132,34 @@ def connect(path=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
+    migrate(conn)
     conn.executescript(SCHEMA)
     return conn
+
+
+def migrate(conn):
+    """Bring a database made by an older version up to SCHEMA (idempotent)."""
+    def table_sql(name):
+        row = conn.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone()
+        return row["sql"] if row else None
+
+    def columns(name):
+        return {row["name"] for row in conn.execute("PRAGMA table_info(%s)" % name)}
+
+    tasks_sql = table_sql("outbound_tasks")
+    if tasks_sql and "UNIQUE (shipment_id, audience, reason)" in tasks_sql:   # was unique forever
+        conn.executescript("""
+            ALTER TABLE outbound_tasks RENAME TO outbound_tasks_old;
+            CREATE TABLE outbound_tasks (task_id TEXT PRIMARY KEY, shipment_id TEXT NOT NULL, audience TEXT NOT NULL,
+                reason TEXT NOT NULL, message TEXT NOT NULL, status TEXT NOT NULL, created_at TEXT NOT NULL);
+            INSERT INTO outbound_tasks SELECT * FROM outbound_tasks_old;
+            DROP TABLE outbound_tasks_old;""")
+    if table_sql("tickets") and "status" not in columns("tickets"):
+        conn.execute("ALTER TABLE tickets ADD COLUMN status TEXT NOT NULL DEFAULT 'open'")
+        conn.execute("ALTER TABLE tickets ADD COLUMN phone TEXT")
+    if table_sql("emails") and "delivery" not in columns("emails"):
+        conn.execute("ALTER TABLE emails ADD COLUMN delivery TEXT NOT NULL DEFAULT 'sent'")
+    conn.commit()
 
 
 def reset(path=None):
@@ -281,17 +311,22 @@ def clear_alerts_except(conn, shipment_id, active_reasons):
     placeholders = ",".join("?" * len(active_reasons)) or "''"
     conn.execute("DELETE FROM alerts_sent WHERE shipment_id=? AND reason NOT IN (%s)" % placeholders,
                  (shipment_id,) + tuple(active_reasons))
+    # The customer notification for a cleared problem is obsolete; seller/partner work is left for ops to close.
+    conn.execute("UPDATE outbound_tasks SET status='superseded' WHERE shipment_id=? AND audience='consumer'"
+                 " AND status='queued' AND reason NOT IN (%s) AND reason NOT LIKE 'VENDOR_CASE_RESOLVED:%%'" % placeholders,
+                 (shipment_id,) + tuple(active_reasons))
 
 
 # ---- outbound tasks and tickets (what the agent says it did must exist here) ---------------
 
 def queue_task(conn, shipment_id, audience, reason, message, created_at):
-    """Idempotent: asking twice about the same problem reuses the open task."""
+    """Idempotent per problem episode: asking twice reuses the queued task (with the latest wording)."""
     existing = find_task(conn, shipment_id, audience, reason)
     if existing:
+        conn.execute("UPDATE outbound_tasks SET message=? WHERE task_id=?", (message, existing))
+        conn.commit()
         return existing
-    count = conn.execute("SELECT COUNT(*) FROM outbound_tasks").fetchone()[0]
-    task_id = "ACT-%04d" % (count + 1)
+    task_id = next_id(conn, "outbound_tasks", "task_id", "ACT")
     conn.execute("INSERT INTO outbound_tasks VALUES (?,?,?,?,?,?,?)",
                  (task_id, shipment_id, audience, reason, message, "queued", created_at))
     conn.commit()
@@ -299,8 +334,8 @@ def queue_task(conn, shipment_id, audience, reason, message, created_at):
 
 
 def find_task(conn, shipment_id, audience, reason):
-    row = conn.execute("SELECT task_id FROM outbound_tasks WHERE shipment_id=? AND audience=? AND reason=?",
-                       (shipment_id, audience, reason)).fetchone()
+    row = conn.execute("SELECT task_id FROM outbound_tasks WHERE shipment_id=? AND audience=? AND reason=?"
+                       " AND status='queued'", (shipment_id, audience, reason)).fetchone()
     return row["task_id"] if row else None
 
 
@@ -308,13 +343,24 @@ def outbound_tasks(conn):
     return [dict(row) for row in conn.execute("SELECT * FROM outbound_tasks ORDER BY task_id")]
 
 
-def save_ticket(conn, ticket, created_at):
-    count = conn.execute("SELECT COUNT(*) FROM tickets").fetchone()[0]
-    ticket["ticket_id"] = "TKT-%04d" % (count + 1)
-    conn.execute("INSERT INTO tickets VALUES (?,?,?,?)",
-                 (ticket["ticket_id"], ticket.get("shipment_id"), created_at, json.dumps(ticket, sort_keys=True)))
+def save_ticket(conn, ticket, created_at, phone=None):
+    ticket["ticket_id"] = next_id(conn, "tickets", "ticket_id", "TKT")
+    conn.execute("INSERT INTO tickets (ticket_id, shipment_id, created_at, body, status, phone) VALUES (?,?,?,?,'open',?)",
+                 (ticket["ticket_id"], ticket.get("shipment_id"), created_at, json.dumps(ticket, sort_keys=True), phone))
     conn.commit()
     return ticket["ticket_id"]
+
+
+def open_ticket(conn, phone, shipment_id):
+    """This conversation's open ticket for the shipment (or for no shipment yet)."""
+    row = conn.execute("SELECT body FROM tickets WHERE phone=? AND status='open' AND shipment_id IS ?"
+                       " ORDER BY ticket_id DESC LIMIT 1", (phone, shipment_id)).fetchone()
+    return json.loads(row["body"]) if row else None
+
+
+def update_ticket(conn, ticket):
+    conn.execute("UPDATE tickets SET body=? WHERE ticket_id=?", (json.dumps(ticket, sort_keys=True), ticket["ticket_id"]))
+    conn.commit()
 
 
 def load_ticket(conn, ticket_id):
@@ -325,15 +371,21 @@ def load_ticket(conn, ticket_id):
 # ---- emails and vendor cases ---------------------------------------------------------------
 
 def next_id(conn, table, column, prefix):
-    count = conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
-    return "%s-%04d" % (prefix, count + 1)
+    """PREFIX-n with n one past the highest issued, so a deleted row never causes an id to be reused."""
+    highest = conn.execute("SELECT MAX(CAST(SUBSTR(%s, %d) AS INTEGER)) FROM %s" % (column, len(prefix) + 2, table)).fetchone()[0]
+    return "%s-%04d" % (prefix, (highest or 0) + 1)
 
 
 def save_email(conn, direction, subject, body, at, case_id=None, to_addr=None, from_addr=None):
     email_id = next_id(conn, "emails", "email_id", "EML")
-    conn.execute("INSERT INTO emails (email_id, direction, case_id, to_addr, from_addr, subject, body, at) VALUES (?,?,?,?,?,?,?,?)",
-                 (email_id, direction, case_id, to_addr, from_addr, subject, body, at))
+    conn.execute("INSERT INTO emails (email_id, direction, case_id, to_addr, from_addr, subject, body, at, delivery)"
+                 " VALUES (?,?,?,?,?,?,?,?,?)", (email_id, direction, case_id, to_addr, from_addr, subject, body, at,
+                                                 "queued" if direction == "out" else "sent"))
     return email_id
+
+
+def set_delivery(conn, email_id, delivery):
+    conn.execute("UPDATE emails SET delivery=? WHERE email_id=?", (delivery, email_id))
 
 
 def unprocessed_inbound(conn):
