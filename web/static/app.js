@@ -138,7 +138,7 @@ function renderParcels() {
   $("#parcel-list").replaceChildren(...state.shipments.map((s) => {
     return el("button", { class: "waybill" + (state.focus === s.shipment_id ? " focus" : ""), onclick: () => focusShipment(s.shipment_id) },
       el("div", { class: "row" },
-        el("div", {}, el("div", { class: "item" }, s.item), el("div", { class: "meta" }, `${s.shipment_id} · ${s.carrier}`)),
+        el("div", {}, el("div", { class: "item" }, s.item), el("div", { class: "meta" }, s.shipment_id)),
         el("span", { class: "stamp " + s.tone }, s.stamp)),
       el("div", { class: "where" }, s.stage_label),
       el("div", { class: "mini-track" }, [0, 1, 2, 3, 4, 5].map((i) =>
@@ -200,7 +200,7 @@ function addAgentMessage(result, trace) {
   node.scrollIntoView({ block: "end", behavior: "smooth" });
 }
 
-const THINKING = ["Checking the latest scans…", "Reading customs updates…", "Checking with the carrier…"];
+const THINKING = ["Checking the latest scans…", "Reading customs updates…", "Checking with our delivery partner…"];
 function showTyping() {
   let i = 0;
   const label = el("span", {}, "Reading your parcels…");

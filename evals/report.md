@@ -6,10 +6,10 @@
 | passed | 64 |
 | pass_rate | 1.0 |
 | answers | 73 |
-| latency_ms_p50 | 97.5 |
-| latency_ms_p95 | 586.3 |
-| words_p50 | 62 |
-| words_max | 91 |
+| latency_ms_p50 | 93.6 |
+| latency_ms_p95 | 594.8 |
+| words_p50 | 50 |
+| words_max | 88 |
 | llm_mode | recorded fixtures (evals/llm_fixtures.json) |
 | llm_labelled_turns | 14 |
 | llm_errors | 0 |

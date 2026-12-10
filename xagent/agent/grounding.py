@@ -44,7 +44,7 @@ INTERNAL_PATTERNS = [
 
 @functools.lru_cache(maxsize=1)
 def vendor_patterns():
-    """Vendor ticket numbers (by each desk's prefix) and airline/broker names. Carriers are on the label, so allowed."""
+    """Vendor ticket numbers (by each desk's prefix) and partner names: customers hear partners by role only."""
     from xagent.escalation import load_vendors   # local: escalation -> outbound -> grounding would cycle at import
     vendors = load_vendors()
     patterns = []
@@ -53,8 +53,7 @@ def vendor_patterns():
             continue
         for key, desk in desks.items():
             patterns.append((re.compile(r"\b%s\d+" % re.escape(desk["case_prefix"])), "vendor ticket number"))
-            if vendor_type != "carrier":
-                patterns.append((re.compile(re.escape(desk.get("name", key)), re.IGNORECASE), "partner name"))
+            patterns.append((re.compile(r"\b%s\b" % re.escape(desk.get("name", key)), re.IGNORECASE), "partner name"))
     return patterns
 
 

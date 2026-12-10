@@ -10,7 +10,7 @@ from datetime import date
 from xagent import milestones as M
 from xagent.clock import format_day, parse_iso
 
-CARRIER_DISPLAY = {"UPS": "UPS", "FedEx": "FedEx", "USPS": "USPS", "OnTrac": "OnTrac"}
+CUSTOMER_PARTNER_WORDS = {"carrier": "our delivery partner", "airline": "the airline", "broker": "our customs partner"}
 OWNER_DISPLAY = {"airline": "airline", "broker": "customs broker", "carrier": "carrier", "xindus_ops": "Xindus operations team"}
 
 
@@ -39,7 +39,8 @@ def where(fact):
 # Customer disclosure rule: where the parcel is and since when, the problem in one plain sentence, what we
 # are doing about it in plain words, when they hear next, and a date line. Never: our case or task refs,
 # vendor case numbers, vendor support desks or the dates we emailed/reminded/escalated them, the public
-# tracker, airline or broker names, flight numbers, MAWB/bag ids. The carrier is named (it is on their label).
+# tracker, partner names (carrier, airline, broker), flight numbers, MAWB/bag ids. Tone: short, factual, calm;
+# say what we're doing, not what hasn't happened.
 
 def asked(refs, audience, done, planned):
     """Past tense only when the follow-up exists as a queued task (the eval checks the task exists)."""
@@ -47,9 +48,8 @@ def asked(refs, audience, done, planned):
 
 
 def vendor_display(owner, booking):
-    """How a customer hears about the partner holding the parcel."""
-    return {"carrier": CARRIER_DISPLAY.get(booking["carrier"], booking["carrier"]), "airline": "the airline",
-            "broker": "our customs partner"}.get(owner)
+    """How a customer hears about the partner holding the parcel: by role, never by name."""
+    return CUSTOMER_PARTNER_WORDS.get(owner)
 
 
 def consumer_bottleneck_line(diag, booking, cited, refs):
@@ -57,73 +57,62 @@ def consumer_bottleneck_line(diag, booking, cited, refs):
     top = diag["flags"][0]
     zone = booking["consumer_tz"]
     code = top["code"]
-    carrier = CARRIER_DISPLAY.get(booking["carrier"], booking["carrier"])
     seller = booking["seller_name"]
     if code == "US_CUSTOMS_HOLD":
         if top["hold_reason"] == "DUTY_UNPAID" and top["action_by"] == "consumer":
             duty = "$%.2f " % top["duty_usd"] if top.get("duty_usd") else ""
-            return ("US customs is holding it until the %simport duty is paid. Under your order's terms (DDU) you pay "
-                    "it; we'll send you the official payment link. Release usually takes about %d days after payment."
+            return ("It's waiting at US customs for the %simport duty, which is yours to pay under your order's terms "
+                    "(DDU). We'll send you the official payment link; it's usually released about %d days after payment."
                     % (duty, round(top["typical_release_hours"] / 24)))
         if top["hold_reason"] == "DUTY_UNPAID":
-            return ("US customs is holding it until the import duty is paid. Your seller covers it, and %s. "
+            return ("It's waiting at US customs for the import duty. Your seller covers it, and %s. "
                     "You don't need to do anything."
                     % asked(refs, "seller", "we've asked %s to pay" % seller, "we're asking %s to pay" % seller))
         if top["action_by"] == "seller":
-            return ("US customs is holding it: %s. %s. You don't need to do anything."
+            return ("It's waiting at US customs: %s. %s. You don't need to do anything."
                     % (top["reason"], asked(refs, "seller", "We've asked %s to sort this out" % seller,
                                             "We're asking %s to sort this out" % seller)))
-        return ("US customs is holding it: %s. Our customs partner is finding out what's needed. You don't need "
-                "to do anything yet." % top["reason"])
+        return ("It's waiting at US customs: %s. Our customs partner is sorting out what's needed. You don't need "
+                "to do anything." % top["reason"])
     if code == "EXPORT_CUSTOMS_STUCK":
         if top["action_by"] == "seller":
             return ("It's still with Indian export customs: %s. %s."
                     % (top["reason"], asked(refs, "seller", "We've asked %s to send what's needed" % seller,
                                             "We're asking %s to send what's needed" % seller)))
-        return "It has been with Indian export customs for %d days, longer than the usual 3." % (top["hours_in_stage"] // 24)
+        return "Indian export customs is taking longer than usual with it."
     if code == "MISSED_CONNECTION":
         fact = fact_by_ref(diag, top["evidence"][0])
         cited.append(fact["ref"])
         if top["inferred"]:
-            return ("It reached the connecting airport%s on %s but hasn't been seen leaving on its connecting flight."
-                    % (where(fact), day(fact["time"], zone)))
-        return ("It missed its connecting flight%s on %s, and the new flight isn't confirmed yet."
-                % (where(fact), day(fact["time"], zone)))
+            return "It's waiting there for its onward flight."
+        return "It's being moved to a later connecting flight."
     if code == "CARRIER_VISIBILITY_GAP":
         fact = fact_by_ref(diag, top["evidence"][0])
         cited.append(fact["ref"])
         since = "then" if fact["ref"] == diag["stage_ref"] else "%s%s" % (day(fact["time"], zone), where(fact))
-        return "%s hasn't scanned it since %s. That doesn't mean it's lost." % (carrier, since)
+        return "Tracking hasn't updated since %s." % since
     if code == "DELIVERY_DISPUTED":
         proof = position_fact(diag)["detail"].get("proof_of_delivery")
-        note = " The carrier's delivery note says \"%s\"." % proof if proof else ""
-        return "I'm sorry it isn't with you.%s" % note
+        note = " The delivery note says \"%s\"." % proof if proof else ""
+        return "I'm sorry it hasn't reached you.%s" % note
     if code == "CONFLICTING_DATA":
-        return "Our partners' records don't agree, so a specialist will confirm where it is rather than guess."
+        return "A specialist is confirming its exact location with our partners."
     if code == "STAGE_OVERDUE":
-        return "Its next update is overdue."
+        return "Its next update is taking longer than usual."
     return ""
 
 
-CHECK_CONCLUSION = {
-    "no_update_confirmed": "I checked live just now and there's nothing newer.",
-    "unreachable": "I couldn't get a live update just now.",
-    "update_found": "I checked live just now and found a newer update, included above.",
-}
 VENDOR_ASK = {   # what we asked the vendor, in customer words
-    "CARRIER_VISIBILITY_GAP": "trace it",
+    "CARRIER_VISIBILITY_GAP": "locate it",
     "STAGE_OVERDUE": "confirm where it is",
-    "EXPORT_CUSTOMS_STUCK": "confirm the export paperwork status",
+    "EXPORT_CUSTOMS_STUCK": "speed up the clearance",
     "MISSED_CONNECTION": "confirm its new flight",
     "DELIVERY_DISPUTED": "check the proof of delivery and trace it",
 }
 
 
-def verification_line(verification):
-    """The live cross-check, as one conclusion. Only when a check actually ran."""
-    if not verification or not verification["sources"] or verification.get("issue") == "DELIVERY_DISPUTED":
-        return None
-    return CHECK_CONCLUSION.get(verification["conclusion"])
+def closing_line(issue):
+    return "I'll update you as soon as we hear back." if issue == "DELIVERY_DISPUTED" else "I'll update you as soon as it moves."
 
 
 def vendor_action_line(diag, booking, case):
@@ -135,40 +124,44 @@ def vendor_action_line(diag, booking, case):
         who = vendor_display(top["owner"], booking)
         if not who or (top["code"] == "EXPORT_CUSTOMS_STUCK" and top["action_by"] == "seller"):
             return None
-        return "We'll ask %s to %s." % (who, VENDOR_ASK[top["code"]])
+        return "We're asking %s to %s." % (who, VENDOR_ASK[top["code"]])
     who = vendor_display(case["vendor_type"], booking)
     if case["status"] == "send_failed":   # our email hasn't gone out yet: say what's true
-        return "We're contacting %s to %s. I'll message you here when it moves." % (who, VENDOR_ASK[case["issue"]])
+        return "We're contacting %s to %s. %s" % (who, VENDOR_ASK[case["issue"]], closing_line(case["issue"]))
     verb = "escalated it with %s, asking them" % who if case["escalated_at"] else "asked %s" % who
-    return "We've %s to %s. I'll message you here when it moves." % (verb, VENDOR_ASK[case["issue"]])
+    return "We've %s to %s. %s" % (verb, VENDOR_ASK[case["issue"]], closing_line(case["issue"]))
+
+
+COMFORTABLE_SLACK_DAYS = 3   # with at least this many days to the promised date and no estimate, we still aim for it
 
 
 def consumer_eta_line(diag):
+    """The date line: on time when there is room, an apology when it's close or past. Never a bare 'no date'."""
     promise = diag["promise"]
     promised = calendar_day(promise["promised_date"])
+    late = promise["status"] == "late" or promise.get("slack_days", 0) < 0
     if diag["eta"]:
         eta = diag["eta"]
         window = calendar_day(eta["earliest_date"])
         if eta["latest_date"] != eta["earliest_date"]:
             window += " to " + calendar_day(eta["latest_date"])
-        line = "Estimated delivery: %s (an estimate, not a guarantee)." % window
+        if late:
+            return "Sorry for the delay. Estimated delivery: %s." % window
         if promise["status"] == "at_risk":
-            line += " That may be after the promised %s." % promised
-        elif promise["status"] == "late":
-            line += " Sorry, that's past the promised %s." % promised
-        return line
-    if promise["status"] == "late":
-        return "It's past the promised %s, and I can't give a reliable new date yet." % promised
-    return "I can't give a reliable date yet (it was promised for %s)." % promised
+            return "Estimated delivery: %s. Sorry, that may be a little after the promised %s." % (window, promised)
+        return "Estimated delivery: %s." % window
+    if late:
+        return "Sorry for the delay; it was due on %s." % promised
+    if promise.get("slack_days", 0) >= COMFORTABLE_SLACK_DAYS:
+        return "We're working to get it to you by the promised %s." % promised
+    return "Sorry, it may arrive a little after the promised %s." % promised
 
 
-def consumer_message(diag, booking, freshness_note=None, proactive=False, refs=None, case=None,
-                     verification=None, lead_with_eta=False):
+def consumer_message(diag, booking, freshness_note=None, proactive=False, refs=None, case=None, lead_with_eta=False):
     """Returns (text, cited_refs).
 
     refs           queued seller follow-up tasks by audience (outbound.queue_follow_ups): past tense only if queued
     case           the open vendor case for this shipment, if any (escalation.escalate / store)
-    verification   the live cross-check, if one ran (escalation.cross_check)
     lead_with_eta  the customer asked "when": the date line goes straight after the status
     """
     refs = refs or {}
@@ -191,13 +184,11 @@ def consumer_message(diag, booking, freshness_note=None, proactive=False, refs=N
         day(fact["time"], zone))
     eta = consumer_eta_line(diag) if diag["stage"] != M.DELIVERED else None
     if diag["flags"]:
-        checked = verification_line(verification)
-        body = [consumer_bottleneck_line(diag, booking, cited, refs), checked, vendor_action_line(diag, booking, case)]
-        if freshness_note and not checked:   # the cross-check line already says whether the live check worked
-            body.append(freshness_note)
+        problem = [consumer_bottleneck_line(diag, booking, cited, refs), freshness_note]
+        action = [vendor_action_line(diag, booking, case)]
     else:
-        body = ["It's moving normally.", freshness_note]
-    lines = [status, eta] + body if lead_with_eta else [status] + body + [eta]
+        problem, action = ["It's moving normally.", freshness_note], []
+    lines = [status, eta] + problem + action if lead_with_eta else [status] + problem + [eta] + action
     return " ".join(line for line in lines if line), cited
 
 

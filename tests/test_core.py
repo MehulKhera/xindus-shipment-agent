@@ -331,7 +331,7 @@ class VendorEscalationTest(unittest.TestCase):
         self.assertEqual(case["status"], "send_failed")
         self.assertEqual([e["delivery"] for e in self.outbound(case["case_id"])], ["failed"])
         line = compose.vendor_action_line(diag, self.bookings["XND240018"], case)
-        self.assertTrue(line.startswith("We're contacting UPS"))
+        self.assertTrue(line.startswith("We're contacting our delivery partner"))
         diagnoses = {d["shipment_id"]: d for d in store.load_all_diagnoses(self.conn)}
         counts = escalation.follow_up(self.conn, self.rules, diagnoses, self.bookings)   # transport back up
         self.assertGreaterEqual(counts["resent"], 1)
@@ -359,12 +359,13 @@ class CustomerReplyTest(unittest.TestCase):
         labels = {v.split(" in reply")[0] for v in grounding.disclosure_violations(leaked)}
         self.assertEqual(labels, {"internal case/task ref", "vendor ticket number", "partner name",
                                   "air waybill number", "backup tracking source", "internal code"})
-        self.assertEqual(grounding.disclosure_violations("Brass lamp (XND240020), ticket TKT-0001, USPS, $18.40"), [])
+        self.assertEqual(grounding.disclosure_violations("Brass lamp (XND240020), ticket TKT-0001, pickups, $18.40"), [])
+        self.assertTrue(grounding.disclosure_violations("We've asked USPS to locate it."))   # carriers by role only
 
     def test_stall_reply_says_what_we_do_without_vendor_details(self):
         reply = ChatSession("+16175550110", self.conn, rng=random.Random(3)).respond("where is my brass lamp?")["reply"]
-        self.assertIn("We've asked USPS to trace it", reply)
-        for internal in ("ESC-", "support", "emailed", "public track", "USPS-"):
+        self.assertIn("We've asked our delivery partner to locate it", reply)
+        for internal in ("ESC-", "support", "emailed", "public track", "USPS", "lost", "can't give"):
             self.assertNotIn(internal, reply)
         self.assertLessEqual(len(reply.split()), 80)
 
@@ -373,7 +374,7 @@ class CustomerReplyTest(unittest.TestCase):
         session.respond("where is my brass lamp?")
         again = session.respond("when will it arrive?")["reply"]
         self.assertTrue(again.startswith("No change on your Brass lamp"))
-        self.assertIn("past the promised", again)
+        self.assertIn("Sorry for the delay", again)
 
     def test_small_talk_and_out_of_scope_answer_directly_without_a_ticket(self):
         session = ChatSession("+16175550110", self.conn, rng=random.Random(3))

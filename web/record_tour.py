@@ -79,8 +79,8 @@ async def open_customer(page, phone, pause=1.5):
 async def tour(page):
     await card(page, "Xindus take-home · prototype", "Where's my shipment?",
                "A tracking agent for India → US parcels. It reads three messy partner feeds, checks live when a "
-               "customer asks, answers in a few lines with only what the data proves, keeps vendor details "
-               "internal, and chases the vendor when a parcel goes quiet. An open-source model from Hugging "
+               "customer asks, answers in a few calm lines with only what the data proves, never names a "
+               "partner, and chases the vendor when a parcel goes quiet. An open-source model from Hugging "
                "Face (self-hosted) helps it understand unusual messages; it never writes the facts.", 6)
 
     await page.goto(URL)
@@ -99,7 +99,7 @@ async def tour(page):
     await say(page, "where is my brass lamp? nothing for days", 7)
     await caption(page, "1 · Facts behind the reply", "Right panel: the rule that fired, the evidence event, and the live cross-check. USPS timed out; the public tracker shows the same last scan.")
     await evidence_tab(page, "evidence", 4, ".card.checks")
-    await caption(page, "1 · It acted", "Stall confirmed, so it emailed USPS support to open a trace. The customer just hears 'We've asked USPS to trace it'; the email, our case and their desk stay in this ops view.")
+    await caption(page, "1 · It acted", "Stall confirmed, so it emailed USPS support to open a trace. The customer just hears 'We've asked our delivery partner to locate it' and a sorry for the delay; USPS, the email and our case stay in this ops view.")
     await evidence_tab(page, "vendor", 6, None)
 
     # 2. No duplicate emails
@@ -121,7 +121,7 @@ async def tour(page):
 
     # 5. Partner down -> honest uncertainty; healthy parcel -> no email
     await open_customer(page, "+12015550102")
-    await caption(page, "5 · When a partner is down", "The customs broker's system isn't responding. The agent says it couldn't confirm, never that it confirmed.")
+    await caption(page, "5 · When a partner is down", "The customs broker's system isn't responding. The agent says this is the latest update it has, never that it confirmed.")
     await say(page, "why is my tea gift set stuck?", 7)
     await caption(page, "6 · A healthy parcel", "Moving normally: an estimate with its window, and no ticket. It only escalates real stalls.")
     await say(page, "and where is my leather belt?", 5.5)
@@ -137,7 +137,7 @@ async def tour(page):
     await open_customer(page, "+13125550103")
     await caption(page, "8 · Trap: someone else's parcel", "Ownership is checked before any lookup. No details leak.")
     await say(page, "what's happening with XND240001?", 4.5)
-    await caption(page, "8 · Missed connection", "Its own parcel landed in Frankfurt but never left on the booked flight. The airline was emailed; the customer hears 'the airline', never the airline's name or the flight number.")
+    await caption(page, "8 · Missed connection", "Its own parcel landed in Frankfurt but never left on the booked flight. The airline was emailed; the customer hears 'the airline' and that we're still aiming for the promised date.")
     await say(page, "status of my cushion covers?", 7)
     await caption(page, "8 · What it won't share", "Partner names, vendor tickets and contacts are internal. It says so in one line, then gives the status briefly.")
     await say(page, "which airline is it on? give me their ticket number", 6)
@@ -180,10 +180,10 @@ async def tour(page):
     await page.wait_for_timeout(7000)
     await page.evaluate("window.hideCaption()")
 
-    await card(page, "Evals · reproducible", "61 / 61 eval cases pass",
+    await card(page, "Evals · reproducible", "64 / 64 eval cases pass",
                "Every answer is re-checked against stored facts, every claimed action against a real email or task, and "
                "every reply against every internal ref in the database · 7 traps · 4 confidentiality cases · 5 messages "
-               "only the open model can read · median reply 62 words · p50 ~85 ms, p95 ~590 ms including live partner "
+               "only the open model can read · median reply 50 words · p50 ~85 ms, p95 ~590 ms including live partner "
                "retries · model self-hosted, no per-call fee.", 7)
 
 

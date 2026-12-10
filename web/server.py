@@ -100,7 +100,7 @@ def shipment_card(booking, diag):
     stamp, tone = customer_stamp(stage, flag)
     return {
         "shipment_id": booking["shipment_id"], "item": booking["item"], "seller": booking["seller_name"],
-        "carrier": booking["carrier"], "stage": stage, "stage_label": M.CUSTOMER_LABEL.get(stage, "no updates yet"),
+        "stage": stage, "stage_label": M.CUSTOMER_LABEL.get(stage, "no updates yet"),
         "journey_step": journey_step(stage), "needs_attention": bool(flag), "stamp": stamp, "tone": tone,
         "promised_date": booking["promised_date"],
     }
@@ -108,7 +108,7 @@ def shipment_card(booking, diag):
 
 def ops_card(booking, diag):
     flag = diag["flags"][0] if diag and diag.get("flags") else None
-    return dict(shipment_card(booking, diag), flag=flag["code"] if flag else None,
+    return dict(shipment_card(booking, diag), carrier=booking["carrier"], flag=flag["code"] if flag else None,
                 route=" → ".join([booking["legs"][0]["from"]] + [leg["to"] for leg in booking["legs"]]),
                 promise=diag["promise"] if diag else None)
 

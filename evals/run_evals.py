@@ -40,7 +40,7 @@ REPORT_MD = os.path.join(ROOT, "evals", "report.md")
 LLM_FIXTURES = os.path.join(ROOT, "evals", "llm_fixtures.json")
 # "We've asked USPS to trace it" / "We've escalated it with the airline" / "we've asked Jaipur Block Prints to pay"
 ACTION_CLAIM = re.compile(r"\bwe(?:'ve| have) (asked|escalated it with) (.+?)(?: to |, asking|\.)", re.IGNORECASE)
-CUSTOMER_VENDOR_WORDS = {"the airline": "airline", "our customs partner": "broker"}
+CUSTOMER_VENDOR_WORDS = {"the airline": "airline", "our customs partner": "broker", "our delivery partner": "carrier"}
 WORD_CAPS = {"single": 80, "direct": 40, "refused": 40, "clarify": 40}
 WORDS_PER_POLICY_LINE = 12   # each required refusal ("I can't approve refunds...") may add one short sentence
 HANDED_OFF_PHRASES = ("passed your request", "passed this to a specialist", "asked a member of our support team",

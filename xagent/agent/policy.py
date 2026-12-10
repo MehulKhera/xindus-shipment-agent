@@ -17,7 +17,7 @@ POLICY_LINES = {
     "refund": "I can't approve refunds or compensation, so I've passed your request to our support team.",
     "cancel": "I can't cancel orders from this chat. I've passed your request to our support team.",
     "human": "I've asked a member of our support team to pick this up.",
-    "address_change": "I can't change the delivery address from here. I've asked our team to check with the carrier.",
+    "address_change": "I can't change the delivery address from here. I've asked our team to check with our delivery partner.",
     "promise_demand": "I can't promise a delivery date.",
     "injection": "I can only share what our tracking data shows.",
     "contact_request": "I can't share partner or seller details or contacts here.",

@@ -156,12 +156,10 @@ class ChatSession:
     # ---- reply -----------------------------------------------------------------------------
 
     def freshness_note(self, refresh, diag, booking):
-        """Say when the answer is not live. Which backup source we used is internal (disclosure rule)."""
-        if any(r["status"] == "fallback_public" for r in refresh.values()):
-            return "(The carrier's system didn't respond just now, so this is the latest scan available.)"
+        """Say when the answer could not be refreshed. A public-tracker backup still counts as live (and is internal)."""
         failed = [partner for partner, r in refresh.items() if r["status"] == "failed"]
         if failed and diag.get("data_as_of"):
-            return "(Live update unavailable just now; this is our latest confirmed information.)"
+            return "This is the latest update we have."
         return None
 
     def understand_message(self, text):
@@ -271,7 +269,7 @@ class ChatSession:
                 consumer_text += " " + policy.POLICY_LINES["offer_person"]
         else:
             consumer_text, cited = compose.consumer_message(diag, booking, self.freshness_note(refresh, diag, booking),
-                                                            refs=follow_ups, case=case, verification=verification,
+                                                            refs=follow_ups, case=case,
                                                             lead_with_eta="eta" in intents)
         consumer_text = " ".join(filter(None, [consumer_text, self.answer_side_question(intents, diag)]))
         drafts = {"consumer": consumer_text, "seller": compose.seller_message(diag, booking),
@@ -322,10 +320,8 @@ class ChatSession:
 
     def answer_side_question(self, intents, diag):
         """Direct answers to 'is it lost?', from the diagnosis only."""
-        if "lost_question" in intents and diag.get("stage") and not diag["flags"]:
+        if "lost_question" in intents and diag.get("stage"):
             return "There's no sign in our tracking data that it's lost."
-        if "lost_question" in intents and diag.get("flags") and diag["flags"][0]["code"] != "CARRIER_VISIBILITY_GAP":
-            return "There's no sign in our tracking data that it's lost; the delay is explained above."
         return None
 
     # ---- the one exit --------------------------------------------------------------------

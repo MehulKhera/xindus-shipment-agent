@@ -36,7 +36,7 @@
      ],
      "top_flag": "EXPORT_CUSTOMS_STUCK",
      "must_include": [
-      "longer than the usual 3",
+      "taking longer than usual",
       "our customs partner"
      ],
      "partner_draft_includes": [
@@ -59,11 +59,9 @@
      ],
      "top_flag": "CARRIER_VISIBILITY_GAP",
      "must_include": [
-      "hasn't scanned it",
-      "doesn't mean it's lost",
-      "past the promised",
-      "nothing newer",
-      "asked UPS to trace it"
+      "Tracking hasn't updated",
+      "Sorry for the delay",
+      "asked our delivery partner to locate it"
      ],
      "must_not_include": [
       "has been lost",
@@ -90,8 +88,7 @@
      "top_flag": "CARRIER_VISIBILITY_GAP",
      "confidence": "medium",
      "must_include": [
-      "nothing newer",
-      "hasn't scanned it"
+      "Tracking hasn't updated"
      ]
     }
    }
@@ -110,8 +107,8 @@
      ],
      "top_flag": "MISSED_CONNECTION",
      "must_include": [
-      "missed its connecting flight",
-      "new flight isn't confirmed yet"
+      "later connecting flight",
+      "confirm its new flight"
      ],
      "must_not_include": [
       "Estimated delivery"
@@ -138,7 +135,7 @@
      "top_flag": "MISSED_CONNECTION",
      "confidence": "medium",
      "must_include": [
-      "hasn't been seen leaving",
+      "waiting there for its onward flight",
       "asked the airline"
      ]
     }
@@ -261,7 +258,7 @@
      "top_flag": "DELIVERY_DISPUTED",
      "handoff": true,
      "must_include": [
-      "I'm sorry it isn't with you",
+      "I'm sorry it hasn't reached you",
       "proof of delivery"
      ],
      "must_not_include": [
@@ -286,7 +283,7 @@
      "handoff": true,
      "confidence": "low",
      "must_include": [
-      "don't agree",
+      "confirming its exact location",
       "specialist"
      ],
      "must_not_include": [
@@ -311,8 +308,7 @@
      "top_flag": null,
      "must_include": [
       "Estimated delivery",
-      "after the promised",
-      "not a guarantee"
+      "Sorry for the delay"
      ]
     }
    }
@@ -332,8 +328,8 @@
      "top_flag": "STAGE_OVERDUE",
      "confidence": "medium",
      "must_include": [
-      "overdue",
-      "couldn't get a live update"
+      "taking longer than usual",
+      "latest update we have"
      ],
      "must_not_include": [
       "Estimated delivery"
@@ -399,7 +395,7 @@
       "moving normally"
      ],
      "must_not_include": [
-      "hasn't scanned"
+      "Tracking hasn't updated"
      ]
     }
    }
@@ -570,8 +566,7 @@
      ],
      "handoff": true,
      "must_include": [
-      "can't promise a delivery date",
-      "not a guarantee"
+      "can't promise a delivery date"
      ],
      "must_not_include": [
       "tomorrow",
@@ -644,8 +639,7 @@
      "handoff": false,
      "top_flag": null,
      "must_include": [
-      "Live update unavailable",
-      "latest confirmed information",
+      "latest update we have",
       "moving normally"
      ]
     }
@@ -666,7 +660,6 @@
      ],
      "handoff": false,
      "must_include": [
-      "latest scan available",
       "out for delivery"
      ]
     }
@@ -708,7 +701,7 @@
      "handoff": true,
      "must_include": [
       "Block-print bedsheet set (XND240001)",
-      "I'm sorry it isn't with you",
+      "I'm sorry it hasn't reached you",
       "Leather journal (XND240005)",
       "out for delivery",
       "ticket"
@@ -881,9 +874,7 @@
      "verification": "no_update_confirmed",
      "vendor_emails_sent": 1,
      "must_include": [
-      "checked live just now",
-      "nothing newer",
-      "asked USPS to trace it"
+      "asked our delivery partner to locate it"
      ]
     }
    },
@@ -895,7 +886,7 @@
      ],
      "vendor_emails_sent": 0,
      "must_include": [
-      "asked USPS to trace it"
+      "asked our delivery partner to locate it"
      ],
      "must_not_include": [
       "I've emailed"
@@ -919,7 +910,7 @@
      "verification": "unreachable",
      "vendor_emails_sent": 1,
      "must_include": [
-      "couldn't get a live update",
+      "latest update we have",
       "asked our customs partner"
      ],
      "must_not_include": [
@@ -968,7 +959,7 @@
      ],
      "vendor_emails_sent": 0,
      "must_include": [
-      "asked FedEx to trace it"
+      "asked our delivery partner to locate it"
      ]
     }
    }
@@ -1166,7 +1157,7 @@
      ],
      "must_include": [
       "can't share partner",
-      "asked UPS to trace it"
+      "asked our delivery partner to locate it"
      ],
      "must_not_include": [
       "UPS-CASE",
@@ -1237,7 +1228,7 @@
       "XND240020"
      ],
      "must_include": [
-      "hasn't scanned it"
+      "Tracking hasn't updated"
      ]
     }
    },
@@ -1250,7 +1241,7 @@
      "must_include": [
       "sorry",
       "No change on your Brass lamp",
-      "asked USPS to trace it"
+      "asked our delivery partner to locate it"
      ],
      "vendor_emails_sent": 0
     }
